@@ -10,7 +10,10 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            MPVVideoView(player: controller.player)
+            // Official MPVUI SwiftUI surface: handles surface registration and
+            // window lifecycle so video actually starts (the hand-rolled
+            // UIViewRepresentable only called activateRenderingSurface()).
+            MPVVideoPlayer(player: controller.player)
                 .ignoresSafeArea()
 
             VStack {
@@ -30,9 +33,15 @@ struct PlayerView: View {
 
                 Spacer()
 
-                if let message = controller.errorMessage {
-                    Text(message).foregroundStyle(.red)
-                } else {
+                VStack(spacing: 6) {
+                    if let message = controller.errorMessage {
+                        Text(message).foregroundStyle(.red).font(.footnote)
+                    }
+                    // Diagnostic status (state/ready/error) so a silent mpv
+                    // failure is visible during M3-1 bring-up.
+                    Text(controller.statusText)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.6))
                     HStack {
                         Button {
                             controller.setPaused(true)
@@ -47,8 +56,8 @@ struct PlayerView: View {
                         }
                     }
                     .foregroundStyle(.white)
-                    .padding()
                 }
+                .padding()
             }
         }
         .task { await start() }
