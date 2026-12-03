@@ -1,40 +1,35 @@
 import SwiftUI
 
-/// Library home. HIG lists-and-tables.md recommends a *collection* when an
-/// item set is image-heavy, so posters are laid out in an adaptive LazyVGrid
-/// instead of the previous plain-text List. Content layer uses semantic
-/// colors and solid/standard materials only (no Liquid Glass in content).
+/// Library home modeled on the native Jellyfin client: a continue-watching
+/// hero, horizontal carousels, and — critically — sections driven ONLY by the
+/// server's own `/UserViews` collection types (铁律 1: never invent categories).
 struct LibraryView: View {
     let client: JFClient
     @ObservedObject var state: AppState
-    @State private var items: [JFItem] = []
+    @State private var views: [JFLibraryView] = []
+    @State private var resume: [JFItem] = []
+    @State private var upNext: [JFItem] = []
+    @State private var sectionItems: [String: [JFItem]] = [:]
     @State private var selection: JFItem?
     @State private var message: String?
     @State private var loading = true
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var columns: [GridItem] {
-        // regular = iPad / landscape large iPhone → wider posters
-        let minimum: CGFloat = (sizeClass == .regular) ? 190 : 150
-        return [GridItem(.adaptive(minimum: minimum), spacing: 16)]
-    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if loading {
-                    ProgressView("正在加载影库…")
+                    ProgressView("正在连接影库…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let message {
                     errorState(message)
-                } else if items.isEmpty {
-                    emptyState
                 } else {
-                    libraryGrid
+                    homeContent
                 }
             }
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("影库")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -44,7 +39,7 @@ struct LibraryView: View {
                             Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
                         }
                     } label: {
-                        Image(systemName: "gearshape.fill")
+                        Image(systemName: "gearshape")
                             .frame(minWidth: 44, minHeight: 44)
                     }
                 }
@@ -57,128 +52,283 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Sections
+    // MARK: - Content
 
-    private var libraryGrid: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("继续观看")
-                        .font(.title2.bold())
-                    Text("从上次的位置接着看")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+    private var homeContent: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(spacing: 26) {
+                if let hero = resume.first {
+                    heroCard(hero)
                 }
-                LazyVGrid(columns: columns, spacing: 20) {
-                    ForEach(items) { item in
-                        posterCard(item)
+                if !resume.isEmpty {
+                    carousel(title: "继续观看", subtitle: "接着上次的位置", items: resume, style: .landscape)
+                }
+                if !upNext.isEmpty {
+                    carousel(title: "接下来观看", subtitle: "为你续播", items: upNext, style: .landscape)
+                }
+
+                // Server-defined sections, in the server's own order.
+                ForEach(views) { view in
+                    if let items = sectionItems[view.id], !items.isEmpty {
+                        carousel(
+                            title: view.name,
+                            subtitle: Self.typeLabel(view.collectionType),
+                            items: items,
+                            style: (view.collectionType == "movies") ? .portrait : .landscape
+                        )
                     }
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: items.count)
+
+                if resume.isEmpty && upNext.isEmpty && views.isEmpty {
+                    emptyState
+                }
+            }
+            .padding(.vertical, 8)
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: views.count)
+    }
+
+    // MARK: - Hero
+
+    @ViewBuilder
+    private func heroCard(_ item: JFItem) -> some View {
+        let tag = item.backdropTag ?? item.artworkTag
+        Button { selection = item } label: {
+            ZStack(alignment: .bottomLeading) {
+                if let tag, let url = URL(string: client.imageURL(itemID: item.id, imageType: item.backdropTag != nil ? "Backdrop" : "Primary", tag: tag, width: 900)) {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image.resizable().scaledToFill()
+                        default:
+                            placeholderGradient
+                        }
+                    }
+                } else {
+                    placeholderGradient
+                }
+
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.35), .black.opacity(0.92)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(item.shortTitle)
+                        .font(.largeTitle.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    HStack(spacing: 10) {
+                        if let rating = item.communityRating {
+                            Label(String(format: "%.1f", rating), systemImage: "star.fill")
+                        }
+                        if let year = item.year { Text(year) }
+                        if let official = item.officialRating {
+                            Text(official)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.white.opacity(0.2), in: Capsule())
+                        }
+                        if let genre = item.genres?.first { Text(genre) }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.9))
+
+                    if let overview = item.overview, !overview.isEmpty {
+                        Text(overview)
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(2)
+                    }
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill")
+                        Text(progressText(item))
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.white.opacity(0.22), in: Capsule())
+                }
+                .padding(20)
+            }
+            .frame(height: 380)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 16)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("播放 \(item.displayTitle)")
+    }
+
+    // MARK: - Carousels
+
+    private enum CardStyle { case landscape, portrait }
+
+    @ViewBuilder
+    private func carousel(title: String, subtitle: String?, items: [JFItem], style: CardStyle) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.title3.bold())
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Text("\(items.count)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    ForEach(items) { item in
+                        card(item, style: style)
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
         }
     }
 
     @ViewBuilder
-    private func posterCard(_ item: JFItem) -> some View {
+    private func card(_ item: JFItem, style: CardStyle) -> some View {
         let progress = progressFraction(item)
-        Button {
-            selection = item
-        } label: {
+        Button { selection = item } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
-                    posterImage(for: item)
-                        .aspectRatio(2 / 3, contentMode: .fill)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
+                    cardImage(item, width: style == .portrait ? 320 : 420)
 
                     LinearGradient(
-                        colors: [.clear, .black.opacity(0.75)],
-                        startPoint: .center,
-                        endPoint: .bottom
+                        colors: [.clear, .black.opacity(0.55)],
+                        startPoint: .center, endPoint: .bottom
                     )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if style == .portrait {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let rating = item.communityRating {
+                                Label(String(format: "%.1f", rating), systemImage: "star.fill")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            Text(item.shortTitle)
+                                .font(.headline)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(10)
+                    }
 
                     if progress > 0 {
-                        progressBar(progress)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(Color.white.opacity(0.35))
+                                Rectangle().fill(Color.accentColor)
+                                    .frame(width: geo.size.width * progress)
+                            }
+                            .frame(height: 4)
+                        }
+                        .frame(height: 4)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .frame(width: style == .portrait ? 150 : 260,
+                       height: style == .portrait ? 225 : 146)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(.quaternary, lineWidth: 0.5)
                 }
-                .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
 
-                Text(item.displayTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                if progress > 0 {
-                    Text("已观看 \(Int(progress * 100))%")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.shortTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .foregroundStyle(.primary)
+                    if let line = item.subtitleLine {
+                        Text(line)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else if let year = item.year {
+                        Text(year)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if progress > 0 {
+                        Text(progressText(item))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(width: style == .portrait ? 150 : 260, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(minHeight: 44)
         .accessibilityLabel("播放 \(item.displayTitle)")
     }
 
     @ViewBuilder
-    private func posterImage(for item: JFItem) -> some View {
-        if let tag = item.primaryImageTag,
-           let url = URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: 400)) {
+    private func cardImage(_ item: JFItem, width: Int) -> some View {
+        if let tag = item.artworkTag,
+           let url = URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: width)) {
             AsyncImage(url: url) { phase in
                 switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                case .failure:
-                    posterPlaceholder
-                case .empty:
-                    ZStack {
-                        Color.secondary.opacity(0.12)
-                        ProgressView()
-                    }
-                @unknown default:
-                    posterPlaceholder
+                case .success(let image): image.resizable().scaledToFill()
+                default: placeholderGradient
                 }
             }
         } else {
-            posterPlaceholder
+            placeholderGradient
         }
     }
 
-    private func progressBar(_ fraction: Double) -> some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Rectangle().fill(Color.white.opacity(0.3))
-                Rectangle()
-                    .fill(Color.accentColor)
-                    .frame(width: geo.size.width * fraction)
-            }
-            .frame(height: 4, alignment: .bottom)
+    private var placeholderGradient: some View {
+        LinearGradient(
+            colors: [.accentColor.opacity(0.45), .accentColor.opacity(0.1)],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+        )
+        .overlay {
+            Image(systemName: "film").font(.system(size: 34)).foregroundStyle(.secondary)
         }
-        .frame(height: 4)
     }
 
-    private var posterPlaceholder: some View {
-        ZStack {
-            LinearGradient(
-                colors: [.accentColor.opacity(0.35), .accentColor.opacity(0.08)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            Image(systemName: "film")
-                .font(.system(size: 40, weight: .light))
-                .foregroundStyle(.secondary)
+    // MARK: - Helpers
+
+    private func progressFraction(_ item: JFItem) -> Double {
+        guard let total = item.runTimeTicks, total > 0,
+              let position = item.userData?.playbackPositionTicks, position > 0
+        else { return 0 }
+        return min(1, Double(position) / Double(total))
+    }
+
+    private func progressText(_ item: JFItem) -> String {
+        guard let position = item.userData?.playbackPositionTicks, position > 0 else {
+            return "开始播放"
+        }
+        let seconds = Double(position) / 1e7
+        return "继续播放 \(formatTime(seconds))"
+    }
+
+    private func formatTime(_ seconds: Double) -> String {
+        let total = Int(seconds)
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
+
+    /// Human label from the server's CollectionType, used only as subtitle text.
+    private static func typeLabel(_ type: String?) -> String {
+        switch type {
+        case "movies": return "电影"
+        case "tvshows": return "剧集"
+        case "music": return "音乐"
+        case "photos": return "照片"
+        case "livetv": return "直播电视"
+        default: return ""
         }
     }
 
@@ -187,8 +337,7 @@ struct LibraryView: View {
             Image(systemName: "wifi.exclamationmark")
                 .font(.system(size: 44))
                 .foregroundStyle(.secondary)
-            Text("加载失败")
-                .font(.headline)
+            Text("加载失败").font(.headline)
             Text(text)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -202,40 +351,57 @@ struct LibraryView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 12) {
             Image(systemName: "tv.and.sofa")
                 .font(.system(size: 48))
                 .foregroundStyle(.secondary)
-            Text("还没有可观看的内容")
-                .font(.headline)
-            Text("服务器上暂无继续观看项目，可以先在 Jellyfin 里开始播放一集。")
-                .font(.subheadline)
+            Text("服务器上还没有可观看的内容").font(.headline)
+            Text("请先在 Jellyfin 中添加媒体库。").font(.subheadline)
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
         }
-        .padding(32)
+        .padding(40)
     }
 
     // MARK: - Data
-
-    private func progressFraction(_ item: JFItem) -> Double {
-        guard let total = item.runTimeTicks, total > 0,
-              let position = item.userData?.playbackPositionTicks, position > 0
-        else { return 0 }
-        return min(1, Double(position) / Double(total))
-    }
 
     private func load() async {
         loading = true
         message = nil
         defer { loading = false }
         do {
-            // Start with the server's own "continue watching" row (server is
-            // authoritative). Fall back to views when nothing is in progress.
-            let response = try await client.resume(limit: 40)
-            items = response.items.isEmpty ? try await client.views().items : response.items
+            // Server views are the authority for categorisation.
+            let serverViews = try await client.views()
+            async let resumeResult = client.resume(limit: 30)
+            async let upNextResult = client.upNext(limit: 20)
+
+            let r = try await resumeResult
+            let u = try? await upNextResult
+
+            resume = r.items
+            upNext = u?.items ?? []
+
+            // Load each server view's actual items concurrently.
+            var loaded: [String: [JFItem]] = [:]
+            for view in serverViews {
+                let types = Self.includeTypes(for: view.collectionType)
+                let response = try? await client.items(parentID: view.id, start: 0, limit: 30, includeTypes: types)
+                loaded[view.id] = response?.items ?? []
+            }
+            sectionItems = loaded
+            views = serverViews
         } catch {
             message = "\(error)"
+        }
+    }
+
+    /// Maps the server's CollectionType to Jellyfin's IncludeItemTypes filter.
+    private static func includeTypes(for type: String?) -> String? {
+        switch type {
+        case "movies": return "Movie"
+        case "tvshows": return "Series"
+        case "music": return "MusicAlbum"
+        case "photos": return "Photo"
+        default: return nil
         }
     }
 }

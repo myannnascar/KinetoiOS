@@ -1,62 +1,153 @@
 import Foundation
 import MPVUI
 
-/// Owns the MPV player and the server-authoritative progress pump (铁律 3).
-/// ObservableObject so SwiftUI can render time without any JS bridge/polling.
+/// Owns the MPV player, the server-authoritative progress pump (铁律 3),
+/// and every runtime control the player UI exposes.
 @MainActor
 final class PlaybackController: ObservableObject {
     @Published private(set) var position: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var errorMessage: String?
-    /// Diagnostics surfaced in the UI so a silent mpv load failure is visible
-    /// (previously a black screen with 1053s/0s hid the real cause).
     @Published private(set) var statusText: String = "idle"
+    @Published private(set) var isPaused = false
+    @Published private(set) var isMuted = false
+    @Published private(set) var volume: Double = 100
+    @Published private(set) var playbackRate: Double = 1
+    @Published private(set) var subtitleTracks: [MPVMediaTrack] = []
+    @Published private(set) var audioTracks: [MPVMediaTrack] = []
+    @Published private(set) var selectedSubtitleID: MPVMediaTrackIdentifier?
+    @Published private(set) var subtitleText: String = ""
+    @Published private(set) var externalSubtitles: [JFMediaStream] = []
+
+    /// MPVUI renders no Chinese glyphs itself (official: "MPVUI ships no fonts").
+    /// Intercept plain-text subtitles and draw them with SwiftUI's system font,
+    /// which always includes CJK glyphs. Enabled BEFORE load so mpv never flashes
+    /// its own tofu-box renderer.
+    let player = MPVPlayer(configuration: .init(
+        automaticallyPlays: true,
+        logLevel: .error
+    ))
+    private var client: JFClient?
+    private var session: JFSession?
+    private var progressTask: Task<Void, Never>?
+    private var statusTask: Task<Void, Never>?
+    private var subtitleTask: Task<Void, Never>?
+    private var currentItemID: String?
+    private var currentMediaSourceID: String?
 
     func fail(_ message: String) {
         errorMessage = message
     }
 
-    /// The single player instance rendered by the official MPVVideoPlayer view.
-    let player = MPVPlayer()
-    private var client: JFClient?
-    private var session: JFSession?
-    private var progressTask: Task<Void, Never>?
-    private var statusTask: Task<Void, Never>?
-
     init() {
-        // Mirror mpv's own lifecycle errors into the UI. logHandler runs on the
-        // main actor per MPVUI's API, so it is safe to publish directly.
         player.logHandler = { [weak self] message in
             guard let self else { return }
             if message.level == .error || message.level == .fatal {
                 self.errorMessage = "mpv: \(message.message)"
             }
         }
+        // Text interception must be on before any source is loaded.
+        player.setTextSubtitleInterceptionEnabled(true)
         startStatusPump()
+        startSubtitlePump()
     }
 
-    /// Start direct playback. `startSeconds` comes from Item.UserData.PlaybackPositionTicks.
-    func play(url: URL, startSeconds: Double, client: JFClient, session: JFSession) {
+    // MARK: - Playback
+
+    func play(
+        url: URL,
+        startSeconds: Double,
+        client: JFClient,
+        session: JFSession,
+        externalSubtitles: [JFMediaStream]
+    ) {
         stop()
         self.client = client
         self.session = session
+        self.currentItemID = session.itemID
+        self.currentMediaSourceID = session.mediaSourceID
+        self.externalSubtitles = externalSubtitles
         errorMessage = nil
 
         player.load(url, playAutomatically: true, startTime: .seconds(max(0, startSeconds)))
+        isPaused = false
+
+        // Auto-select the first external Chinese subtitle if mpv has no embedded
+        // track; the user can still change it from the subtitle menu.
         Task { [weak self] in
             guard let self else { return }
             try? await client.reportStart(session: session, ticks: Self.ticks(startSeconds))
+            try? await Task.sleep(for: .milliseconds(600))
+            await self.autoSelectExternalSubtitleIfNeeded()
         }
         startPump()
     }
 
-    /// Pause / resume via the same player object; no postMessage bridge.
-    func setPaused(_ paused: Bool) {
-        if paused { player.pause() } else { player.play() }
+    /// Load a Jellyfin external subtitle stream into mpv, then select it.
+    func loadExternalSubtitle(_ stream: JFMediaStream) {
+        guard let itemID = currentItemID, let sourceID = currentMediaSourceID, let client else { return }
+        let format = (stream.codec ?? "srt").lowercased()
+        let supported = ["srt", "vtt", "ass", "ssa", "sub"].contains(format) ? format : "srt"
+        let url = client.subtitleURL(
+            itemID: itemID,
+            mediaSourceID: sourceID,
+            streamIndex: stream.index,
+            format: supported
+        )
+        guard let subtitleURL = URL(string: url) else { return }
+        player.loadExternalSubtitle(subtitleURL, selecting: .primary)
     }
 
-    func seek(seconds: Double) {
+    private func autoSelectExternalSubtitleIfNeeded() {
+        guard player.subtitleTracks.isEmpty, let first = externalSubtitles.first else { return }
+        loadExternalSubtitle(first)
+    }
+
+    func selectSubtitle(_ track: MPVMediaTrack) {
+        player.selectTrack(track.id)
+        selectedSubtitleID = track.id
+    }
+
+    func disableSubtitle() {
+        player.disableTrack(.subtitle)
+        selectedSubtitleID = nil
+        subtitleText = ""
+    }
+
+    // MARK: - Runtime controls
+
+    func togglePlayback() {
+        player.togglePlayback()
+        isPaused = player.isPaused
+    }
+
+    func setPaused(_ paused: Bool) {
+        if paused { player.pause() } else { player.play() }
+        isPaused = paused
+    }
+
+    /// Absolute seek (progress slider). Server progress pump uses the new position.
+    func seek(to seconds: Double) {
         player.seek(to: .seconds(max(0, seconds)))
+    }
+
+    func skip(by seconds: Double) {
+        player.seek(by: .seconds(seconds))
+    }
+
+    func setVolume(_ value: Double) {
+        player.setVolume(value)
+        volume = value
+    }
+
+    func toggleMute() {
+        player.toggleMute()
+        isMuted = player.isMuted
+    }
+
+    func setRate(_ rate: Double) {
+        player.setPlaybackRate(rate)
+        playbackRate = rate
     }
 
     func stop() {
@@ -78,23 +169,45 @@ final class PlaybackController: ObservableObject {
         player.stop()
         self.client = nil
         self.session = nil
+        self.currentItemID = nil
+        self.currentMediaSourceID = nil
         position = 0
         duration = 0
+        subtitleText = ""
     }
 
-    /// Reflect MPVUI's authoritative state (state / lastError / playbackReady)
-    /// into a readable string and surface fatal failures.
+    // MARK: - State pumps
+
+    /// Reflect MPVUI's state/tracks into published properties for the UI.
     private func startStatusPump() {
         statusTask = Task { [weak self] in
             while let self, !Task.isCancelled {
-                let state = self.player.state
-                var text = "state=\(Self.stateLabel(state)) ready=\(self.player.isPlaybackReady)"
-                if let error = self.player.lastError ?? state.error {
+                let state = player.state
+                var text = "state=\(Self.stateLabel(state)) ready=\(player.isPlaybackReady)"
+                if let error = player.lastError ?? state.error {
                     text += " err=\(error.message)"
-                    self.errorMessage = error.message
+                    errorMessage = error.message
                 }
-                self.statusText = text
+                statusText = text
+                isPaused = player.isPaused
+                subtitleTracks = player.subtitleTracks
+                audioTracks = player.audioTracks
+                volume = player.volume
+                isMuted = player.isMuted
+                playbackRate = player.playbackRate
+                selectedSubtitleID = player.selectedSubtitle()?.id
                 try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+
+    /// Draw text subtitles in SwiftUI so CJK glyphs come from the system font.
+    private func startSubtitlePump() {
+        let stream = player.makeTextSubtitleStream()
+        subtitleTask = Task { [weak self] in
+            for await snapshot in stream {
+                guard let self, !Task.isCancelled else { return }
+                subtitleText = snapshot.text
             }
         }
     }
@@ -114,21 +227,21 @@ final class PlaybackController: ObservableObject {
         }
     }
 
+    /// 500ms tick * 10 = server progress every 5s (铁律 3).
     private func startPump() {
         progressTask = Task { [weak self] in
             var ticks = 0
             while let self, !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
-                guard let client = self.client, let session = self.session else { continue }
-                self.position = Self.seconds(self.player.position)
-                self.duration = Self.seconds(self.player.duration)
-                // 500ms tick * 10 = server progress every 5s (铁律 3).
+                guard let client, let session else { continue }
+                position = Self.seconds(player.position)
+                duration = Self.seconds(player.duration)
                 ticks += 1
                 if ticks % 10 == 0 {
                     try? await client.reportProgress(
                         session: session,
-                        ticks: Self.ticks(self.position),
-                        paused: false
+                        ticks: Self.ticks(position),
+                        paused: player.isPaused
                     )
                 }
             }

@@ -74,19 +74,41 @@ struct JFClient: Sendable {
 
     // MARK: - Library
 
-    func views() async throws -> JFItemsResponse {
+    /// Server-authoritative library views. Each result carries `CollectionType`
+    /// ("movies" / "tvshows" / ...) and `Name` — the app displays exactly what
+    /// the server defines, never a locally invented category (铁律 1).
+    func views() async throws -> [JFLibraryView] {
         // Jellyfin 12.x path is /UserViews (not /Users/{id}/Views).
-        try await get("/UserViews")
+        let response: JFItemsResponse = try await get("/UserViews")
+        return response.items.map(JFLibraryView.init(item:))
     }
 
-    func items(parentID: String?, start: Int, limit: Int) async throws -> JFItemsResponse {
-        var path = "/Items?recursive=true&startIndex=\(start)&limit=\(limit)&sortBy=SortName&sortOrder=Ascending&fields=PrimaryImageAspectRatio,Overview,CommunityRating,DisplayTitle,Genres,OfficialRating,DateCreated"
+    /// All fields the UI needs in one request, shared by every row so artwork,
+    /// rating, year and progress never require a second round-trip.
+    private static let detailFields = "PrimaryImageAspectRatio,Overview,CommunityRating,DisplayTitle,Genres,OfficialRating,DateCreated,MediaStreams,SeriesPrimaryImageTag,ImageTags,IndexNumber,ParentIndexNumber"
+
+    /// Items inside one server view. `includeTypes` maps the view's CollectionType
+    /// to the Jellyfin item types so a "movies" view yields movies, "tvshows"
+    /// yields series, etc. — all decided by the server's own classification.
+    func items(parentID: String?, start: Int, limit: Int, includeTypes: String? = nil) async throws -> JFItemsResponse {
+        var path = "/Items?recursive=true&startIndex=\(start)&limit=\(limit)&sortBy=SortName&sortOrder=Ascending&fields=\(Self.detailFields)"
         if let parentID { path += "&parentId=\(parentID)" }
+        if let includeTypes { path += "&includeItemTypes=\(includeTypes)" }
         return try await get(path)
     }
 
     func resume(limit: Int) async throws -> JFItemsResponse {
-        try await get("/UserItems/Resume?limit=\(limit)&fields=PrimaryImageAspectRatio,Overview,DisplayTitle&mediaTypes=Video")
+        try await get("/UserItems/Resume?limit=\(limit)&fields=\(Self.detailFields)&mediaTypes=Video")
+    }
+
+    /// "Up next" — server's next-up row, falls back to resume when unavailable.
+    func upNext(limit: Int) async throws -> JFItemsResponse {
+        try await get("/Shows/UpNext?limit=\(limit)&fields=\(Self.detailFields)")
+    }
+
+    func search(term: String, limit: Int = 40) async throws -> JFItemsResponse {
+        let escaped = term.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? term
+        return try await get("/Search/Hints?searchTerm=\(escaped)&limit=\(limit)&mediaTypes=Video&fields=\(Self.detailFields)")
     }
 
     /// Server-authoritative resume point lives in `Item.UserData.PlaybackPositionTicks`
@@ -94,6 +116,11 @@ struct JFClient: Sendable {
     func itemMeta(id: String) async throws -> JFItemMeta {
         let item: JFItem = try await get("/Items/\(id)?fields=MediaSources,MediaStreams")
         return JFItemMeta(item: item)
+    }
+
+    /// Raw item with full fields (needed by the detail hero screen).
+    func itemDetail(id: String) async throws -> JFItem {
+        try await get("/Items/\(id)?fields=\(Self.detailFields),MediaSources")
     }
 
     // MARK: - Playback
@@ -149,6 +176,15 @@ struct JFClient: Sendable {
 
     func imageURL(itemID: String, imageType: String, tag: String, width: Int) -> String {
         var url = "\(base)/Items/\(itemID)/Images/\(imageType)?maxWidth=\(width)&quality=90&tag=\(tag)"
+        if let token { url += "&api_key=\(token)" }
+        return url
+    }
+
+    /// External subtitle stream. Official route (SubtitleController.cs):
+    /// `Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}`.
+    /// mpv cannot send headers, so the token travels in `api_key`.
+    func subtitleURL(itemID: String, mediaSourceID: String, streamIndex: Int, format: String = "srt") -> String {
+        var url = "\(base)/Videos/\(itemID)/\(mediaSourceID)/Subtitles/\(streamIndex)/Stream.\(format)?copyTimestamps=true"
         if let token { url += "&api_key=\(token)" }
         return url
     }
