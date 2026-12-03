@@ -10,9 +10,9 @@ import UIKit
 /// Layout follows the reference clients and HIG `playing-video.md` ("If your app
 /// truly requires a custom video player, reference the behavior and interface of
 /// the system video player"): a thin monochrome chrome, one bottom block, and
-/// option pickers that slide in from the trailing edge instead of taking over
-/// the whole screen — `playing-video.md` also asks that metadata "doesn't
-/// obscure media playback".
+/// option pickers are compact floating capsules anchored above the controls —
+/// HIG `playing-video.md` asks that metadata "doesn't obscure media playback",
+/// and `popovers.md` asks for a view "only big enough to display its contents".
 struct PlayerView: View {
     let item: JFItem
     let client: JFClient
@@ -90,10 +90,6 @@ struct PlayerView: View {
                 if showControls {
                     scrim
                     controlsLayer(width: size.width, height: size.height)
-                }
-
-                if let panel {
-                    panelLayer(panel, width: size.width)
                 }
 
                 if countdown != nil || seriesFinished {
@@ -222,9 +218,20 @@ struct PlayerView: View {
             topBar
             statusLine
             Spacer(minLength: 0)
-            if panel == nil {
-                bottomBar
+            if let panel {
+                // Anchored directly above the buttons that opened it, so the
+                // trigger stays visible (HIG popovers.md) and the capsule never
+                // grows into a half-screen panel.
+                panelLayer(panel, width: width, height: height)
+
+                    .padding(.bottom, 8)
+                    .transition(
+                        reduceMotion
+                            ? AnyTransition.identity
+                            : AnyTransition.opacity.combined(with: .move(edge: .bottom))
+                    )
             }
+            bottomBar
         }
     }
 
@@ -528,54 +535,63 @@ struct PlayerView: View {
 
     // MARK: - Panels
 
-    private func panelLayer(_ kind: PlayerPanel, width: CGFloat) -> some View {
-        let panelWidth = landscape ? min(380, width * 0.46) : min(width - 20, 420)
+    /// Compact floating capsule. `playing-video.md` says supporting content
+    /// must not obscure playback; `popovers.md` says make it only big enough
+    /// for its contents, and close it when an item is selected. So this floats
+    /// just above the buttons that opened it, never spans the full height,
+    /// and every selection dismisses it immediately.
+    private func panelLayer(_ kind: PlayerPanel, width: CGFloat, height: CGFloat) -> some View {
+        let capsuleWidth = min(width - 48, landscape ? 340 : 400)
+        let capsuleHeight = min(height * 0.46, 300)
 
-        return ZStack(alignment: .trailing) {
-            Color.black.opacity(0.22)
-                .contentShape(Rectangle())
-                .onTapGesture { closePanel() }
-
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text(kind.title)
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                    Spacer(minLength: 0)
-                    Button { closePanel() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.8))
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("关闭")
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: kind.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(K.accent)
+                Text(kind.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                Button { closePanel() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
-                .padding(.leading, 16)
-                .padding(.trailing, 6)
-                .frame(height: 52)
-                .padding(.top, Screen.topInset)
-
-                Rectangle()
-                    .fill(Color.white.opacity(0.08))
-                    .frame(height: 0.5)
-
-                ScrollView(showsIndicators: false) {
-                    panelBody(kind)
-                        .padding(.bottom, Screen.bottomInset + 16)
-                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
             }
-            .frame(width: panelWidth)
-            .frame(maxHeight: .infinity)
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.08))
-                    .frame(width: 0.5)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.10))
+                .frame(height: 0.5)
+
+            ScrollView(showsIndicators: false) {
+                panelBody(kind)
+                    .padding(.vertical, 4)
             }
-            .transition(.move(edge: .trailing))
+            .frame(maxHeight: max(80, capsuleHeight - 36))
         }
+        .frame(width: capsuleWidth)
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(.ultraThinMaterial)
+                // materials.md: clear glass over video needs a 35% dimming layer.
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(Color.black.opacity(0.35))
+                }
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
     }
 
     @ViewBuilder
@@ -610,6 +626,7 @@ struct PlayerView: View {
                             selected: track.isSelected
                         ) {
                             controller.player.selectTrack(track.id)
+                            closePanel()
                         }
                         PanelDivider()
                     }
@@ -845,9 +862,29 @@ struct PlayerView: View {
         }
     }
 
+    private func syncOrientation() {
+        #if os(iOS)
+        landscape = OrientationController.isLandscape
+        #else
+        landscape = true
+        #endif
+    }
+
     private func toggleOrientation() {
-        landscape.toggle()
-        OrientationController.lock(landscape ? .landscapeRight : .portrait)
+        let next: UIInterfaceOrientationMask
+        #if os(iOS)
+        next = OrientationController.isLandscape ? .portrait : .landscapeRight
+        #else
+        next = .landscapeRight
+        #endif
+        OrientationController.lock(next)
+        // The geometry request is async; reflect it right away and correct
+        // from the scene's real geometry when the rotation lands.
+        landscape = next == .landscapeRight
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            syncOrientation()
+        }
         scheduleHide()
     }
 
@@ -881,6 +918,7 @@ struct PlayerView: View {
             if let stream = option.stream { controller.loadExternalSubtitle(stream) }
         }
         selectedSubtitleKey = option.id
+        closePanel()
     }
 
     private func applyRate(_ rate: Double) {
@@ -888,7 +926,7 @@ struct PlayerView: View {
         savedRate = rate
         hud = PlayerHUD(icon: "gauge.with.dots.needle.67percent", value: 0, text: rateLabel(rate))
         dismissHUDAfter(0.6)
-        scheduleHide()
+        closePanel()
     }
 
     private func rateLabel(_ value: Double) -> String {
@@ -965,9 +1003,19 @@ struct PlayerView: View {
     /// Lock landscape first (the user's default), then resolve the queue and
     /// load: the video surface is only created once the geometry is settled,
     /// which is what keeps the old "rotate then black screen" bug away.
+    ///
+    /// The sheet's presentation animation can reject the first geometry
+    /// request, so a second attempt is made after the sheet settles. Both
+    /// happen before the stream is opened (no surface rebuild mid-playback).
     private func begin() async {
         OrientationController.lock(.landscapeRight)
-        landscape = true
+        syncOrientation()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            OrientationController.lock(.landscapeRight)
+            syncOrientation()
+        }
         await Task.yield()
 
         // The season list only feeds previous/next, so it must never gate the
@@ -1070,6 +1118,15 @@ enum PlayerPanel: String, Identifiable, Equatable {
         case .audio: return "音轨"
         case .speed: return "播放速度"
         case .settings: return "设置"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .subtitles: return "captions.bubble"
+        case .audio: return "waveform"
+        case .speed: return "gauge.with.dots.needle.67percent"
+        case .settings: return "slider.horizontal.3"
         }
     }
 }
