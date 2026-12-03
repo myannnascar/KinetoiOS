@@ -19,6 +19,14 @@ final class AppState: ObservableObject {
         baseURL = client.base
         token = client.token ?? ""
     }
+
+    /// Return to the sign-in screen. The device ID is intentionally kept so
+    /// the server recognizes this installation on the next login.
+    func logout() {
+        client = nil
+        token = ""
+        baseURL = ""
+    }
 }
 
 struct AppRootView: View {
@@ -27,7 +35,7 @@ struct AppRootView: View {
     var body: some View {
         Group {
             if let client = state.client {
-                LibraryView(client: client)
+                LibraryView(client: client, state: state)
             } else {
                 ConnectView(state: state)
             }
