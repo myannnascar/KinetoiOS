@@ -45,9 +45,15 @@ struct DetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         #endif
+        #if os(iOS)
+        .background(
+            PlayerPresenter(item: $playing, client: client) { playing = nil }
+        )
+        #else
         .fullScreenCover(item: $playing) { episode in
             PlayerView(item: episode, client: client)
         }
+        #endif
         .task { await load() }
     }
 

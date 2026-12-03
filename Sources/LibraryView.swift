@@ -46,9 +46,15 @@ struct LibraryView: View {
             .navigationDestination(item: $collection) { view in
                 CollectionView(view: view, client: client)
             }
+            #if os(iOS)
+            .background(
+                PlayerPresenter(item: $playing, client: client) { playing = nil }
+            )
+            #else
             .fullScreenCover(item: $playing) { item in
                 PlayerView(item: item, client: client)
             }
+            #endif
             .sheet(isPresented: $searchPresented) {
                 SearchView(client: client) { item in
                     searchPresented = false

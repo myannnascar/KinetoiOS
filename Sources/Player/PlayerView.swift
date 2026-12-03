@@ -18,9 +18,11 @@ import UIKit
 struct PlayerView: View {
     let item: JFItem
     let client: JFClient
+    /// Requests dismissal from the presenter so it can tear down the modal —
+    /// UIKit then restores the underlying page's portrait in the same animation.
+    var onRequestClose: () -> Void = {}
 
     @StateObject private var controller = PlaybackController()
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Remembered between sessions (user request: rate persists).
@@ -65,8 +67,9 @@ struct PlayerView: View {
     @State private var countdownTask: Task<Void, Never>?
     @State private var seriesFinished = false
 
-    init(item: JFItem, client: JFClient) {
+    init(item: JFItem, client: JFClient, onRequestClose: @escaping () -> Void = {}) {
         self.item = item
+        self.onRequestClose = onRequestClose
         self.client = client
         _current = State(initialValue: item)
     }
@@ -130,9 +133,13 @@ struct PlayerView: View {
         .onDisappear {
             hideTask?.cancel()
             hudTask?.cancel()
+            boostPressTask?.cancel()
             pendingTap?.cancel()
             countdownTask?.cancel()
-            OrientationController.unlock()
+            // No orientation call here: UIKit restores the presenting
+            // controller's portrait as part of the modal dismiss animation.
+            // Forcing it here is what made the underlying page flash in
+            // landscape and then rotate back (M4-15).
             controller.stop()
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showControls)
@@ -245,7 +252,7 @@ struct PlayerView: View {
 
     private var topBar: some View {
         HStack(spacing: 4) {
-            barButton("xmark", label: "关闭") { dismiss() }
+            barButton("xmark", label: "关闭") { closePlayer() }
 
             Spacer(minLength: 8)
 
@@ -860,6 +867,16 @@ struct PlayerView: View {
         #endif
     }
 
+    /// Ask the presenter to dismiss. UIKit animates the modal out and, because
+    /// the presenting controller only supports portrait, rotates the scene
+    /// back in the *same* transition — the underlying page never flashes in
+    /// landscape ahead of the rotation.
+    private func closePlayer() {
+        hideTask?.cancel()
+        boostPressTask?.cancel()
+        onRequestClose()
+    }
+
     private func toggleOrientation() {
         let next: UIInterfaceOrientationMask
         #if os(iOS)
@@ -867,12 +884,13 @@ struct PlayerView: View {
         #else
         next = .landscapeRight
         #endif
-        OrientationController.lock(next)
-        // The geometry request is async; reflect it right away and correct
-        // from the scene's real geometry when the rotation lands.
+        // Notify the live player controller; its supportedInterfaceOrientations
+        // drives UIKit, which animates the rotation by default.
+        OrientationController.setPlayerOrientation(next)
         landscape = next == .landscapeRight
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
             syncOrientation()
         }
         scheduleHide()
@@ -990,21 +1008,15 @@ struct PlayerView: View {
 
     // MARK: - Session
 
-    /// Lock landscape first (the user's default), then resolve the queue and
-    /// load: the video surface is only created once the geometry is settled,
-    /// which is what keeps the old "rotate then black screen" bug away.
-    ///
-    /// Ask for landscape exactly once. `setNeedsUpdateOfSupportedInterface-
-    /// Orientations` animates the rotation by default (Apple docs); repeated
-    /// geometry requests cancel that animation and cause a visible snap.
-    /// The request happens before the stream opens, so mpv never rebuilds its
-    /// surface mid-playback. Syncing the icon after the rotation settles is
-    /// handled by the geometry observer in `body`.
+    /// Resolve the queue and load. Orientation is handled entirely by the
+    /// presentation: `PlayerHostingController` declares landscape in
+    /// `preferredInterfaceOrientationForPresentation`, so UIKit rotates to
+    /// landscape *with the present animation*. No `requestGeometryUpdate`
+    /// here — that would compete with the presentation animation and snap.
     private func begin() async {
-        OrientationController.lock(.landscapeRight)
         syncOrientation()
-        // Reflect the settled geometry in the toggle icon only — this never
-        // requests geometry again, so the system rotation animation runs.
+        // Reflect the settled geometry in the toggle icon once the present
+        // animation completes; this never requests geometry again.
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
