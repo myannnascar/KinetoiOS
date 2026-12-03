@@ -46,7 +46,7 @@ struct LibraryView: View {
             .navigationDestination(item: $collection) { view in
                 CollectionView(view: view, client: client)
             }
-            .sheet(item: $playing) { item in
+            .fullScreenCover(item: $playing) { item in
                 PlayerView(item: item, client: client)
             }
             .sheet(isPresented: $searchPresented) {

@@ -10,9 +10,11 @@ import UIKit
 /// Layout follows the reference clients and HIG `playing-video.md` ("If your app
 /// truly requires a custom video player, reference the behavior and interface of
 /// the system video player"): a thin monochrome chrome, one bottom block, and
-/// option pickers are compact floating capsules anchored above the controls —
-/// HIG `playing-video.md` asks that metadata "doesn't obscure media playback",
-/// and `popovers.md` asks for a view "only big enough to display its contents".
+/// option pickers are compact Liquid Glass capsules anchored to the button row
+/// that opened them — HIG `playing-video.md` asks that metadata "doesn't
+/// obscure media playback", `popovers.md` asks that a popover point at its
+/// source and be "only big enough to display its contents", and `materials.md`
+/// prescribes the clear glass variant for controls over media.
 struct PlayerView: View {
     let item: JFItem
     let client: JFClient
@@ -219,12 +221,14 @@ struct PlayerView: View {
             statusLine
             Spacer(minLength: 0)
             if let panel {
-                // Anchored directly above the buttons that opened it, so the
-                // trigger stays visible (HIG popovers.md) and the capsule never
-                // grows into a half-screen panel.
+                // Sits immediately above the chip row that opened it, aligned
+                // trailing so it stays near its source (HIG popovers.md).
+                // The previous `.frame(width:)` on a centering VStack was what
+                // parked it in the middle of the picture.
                 panelLayer(panel, width: width, height: height)
-
-                    .padding(.bottom, 8)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 6)
                     .transition(
                         reduceMotion
                             ? AnyTransition.identity
@@ -357,8 +361,9 @@ struct PlayerView: View {
                 if let previousEpisode { play(previousEpisode) }
             }
 
-            transport("gobackward.10", label: "快退 10 秒") { controller.skip(by: -10) }
-
+            // ±10s is handled by double-tap on either side (see handleTap);
+            // no transport buttons — HIG playing-video.md asks for a minimal
+            // control set that doesn't crowd the picture.
             Button { controller.togglePlayback(); scheduleHide() } label: {
                 Image(systemName: controller.isPaused ? "play.fill" : "pause.fill")
                     .font(.system(size: 23, weight: .semibold))
@@ -369,8 +374,6 @@ struct PlayerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(controller.isPaused ? "播放" : "暂停")
 
-            transport("goforward.10", label: "快进 10 秒") { controller.skip(by: 10) }
-
             episodeButton(nextEpisode, system: "forward.end.fill", label: "下一集") {
                 if let nextEpisode { play(nextEpisode) }
             }
@@ -378,18 +381,6 @@ struct PlayerView: View {
             Spacer(minLength: 0)
         }
         .frame(height: 50)
-    }
-
-    private func transport(_ system: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 22, weight: .regular))
-                .foregroundStyle(.white)
-                .frame(width: 62, height: 50)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     private func episodeButton(
@@ -541,57 +532,50 @@ struct PlayerView: View {
     /// just above the buttons that opened it, never spans the full height,
     /// and every selection dismisses it immediately.
     private func panelLayer(_ kind: PlayerPanel, width: CGFloat, height: CGFloat) -> some View {
-        let capsuleWidth = min(width - 48, landscape ? 340 : 400)
-        let capsuleHeight = min(height * 0.46, 300)
+        // HIG popovers.md: only big enough for its contents. The option rows
+        // now fit in a compact list, so the capsule hugs them instead of
+        // reserving a fixed 300pt block. Cap height only as a safety net for
+        // long subtitle/audio lists (then it scrolls internally).
+        let capsuleWidth = min(max(196, width * 0.42), landscape ? 288 : 320)
+        let maxListHeight = min(height * 0.38, 210)
 
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: kind.icon)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(K.accent)
                 Text(kind.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
                 Spacer(minLength: 0)
                 Button { closePanel() } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 30, height: 30)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭")
             }
-            .padding(.horizontal, 12)
-            .frame(height: 36)
+            .padding(.horizontal, 14)
+            .frame(height: 28)
 
             Rectangle()
-                .fill(Color.white.opacity(0.10))
+                .fill(Color.white.opacity(0.12))
                 .frame(height: 0.5)
 
             ScrollView(showsIndicators: false) {
                 panelBody(kind)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 3)
             }
-            .frame(maxHeight: max(80, capsuleHeight - 36))
+            .frame(maxHeight: maxListHeight)
         }
         .frame(width: capsuleWidth)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(.ultraThinMaterial)
-                // materials.md: clear glass over video needs a 35% dimming layer.
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.black.opacity(0.35))
-                }
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
+        // iOS 26+ Liquid Glass: `.clear` is the documented variant for
+        // components floating over media (HIG materials.md). The system
+        // handles legibility; no hand-rolled material or dimming overlay.
+        .modifier(GlassCapsuleShape())
     }
 
     @ViewBuilder
@@ -651,52 +635,36 @@ struct PlayerView: View {
         case .settings:
             VStack(alignment: .leading, spacing: 0) {
                 Toggle(isOn: $showDiagnostics) {
-                    Text("显示诊断信息")
+                    Text("诊断信息")
                         .font(.subheadline)
                         .foregroundStyle(.white)
                 }
                 .tint(K.accent)
-                .padding(.horizontal, 16)
-                .frame(height: 52)
+                .padding(.horizontal, 14)
+                .frame(height: 40)
 
                 PanelDivider()
 
-                Text("更多选项会在这里逐步加入。")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.5))
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-
-                Text("KinetoiOS \(JFClient.clientVersion)")
+                Text("Kineto \(JFClient.clientVersion)")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.4))
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
+                    .foregroundStyle(.white.opacity(0.45))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
             }
         }
     }
 
     private var subtitleSizeControl: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                Text("小")
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.5))
-                Slider(value: $subtitleSize, in: 14...34, step: 2)
-                    .tint(K.accent)
-                Text("大")
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 44)
-
-            Text("字幕大小")
+        HStack(spacing: 8) {
+            Text("字幕")
                 .font(.caption2)
-                .foregroundStyle(.white.opacity(0.45))
-                .padding(.horizontal, 16)
+                .foregroundStyle(.white.opacity(0.6))
+            Slider(value: $subtitleSize, in: 14...34, step: 2)
+                .tint(K.accent)
         }
-        .padding(.top, 6)
+        .padding(.horizontal, 14)
+        .frame(height: 38)
+        .padding(.top, 2)
     }
 
     // MARK: - Gestures
@@ -1004,16 +972,20 @@ struct PlayerView: View {
     /// load: the video surface is only created once the geometry is settled,
     /// which is what keeps the old "rotate then black screen" bug away.
     ///
-    /// The sheet's presentation animation can reject the first geometry
-    /// request, so a second attempt is made after the sheet settles. Both
-    /// happen before the stream is opened (no surface rebuild mid-playback).
+    /// A full-screen cover animates in, and UIKit can deny geometry requests
+    /// during that animation. Retry across the presentation window, checking
+    /// the *actual* scene geometry, until landscape is confirmed. All attempts
+    /// finish before the stream opens, so mpv never rebuilds its surface.
     private func begin() async {
         OrientationController.lock(.landscapeRight)
         syncOrientation()
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
-            OrientationController.lock(.landscapeRight)
+            for delay in [120, 300, 600, 1000] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled else { return }
+                if OrientationController.isLandscape { break }
+                OrientationController.lock(.landscapeRight)
+            }
             syncOrientation()
         }
         await Task.yield()
@@ -1221,6 +1193,37 @@ enum SubtitleNaming {
 
 // MARK: - Panel pieces
 
+/// Liquid Glass capsule for the player's option panels.
+///
+/// `glassEffect(_:in:)` is iOS 26+; `.clear` is the variant HIG `materials.md`
+/// prescribes for components that float above rich media backgrounds. Older
+/// systems fall back to the standard thin material — same shape and layout.
+struct GlassCapsuleShape: ViewModifier {
+    private static let cornerRadius: CGFloat = 18
+
+    func body(content: Content) -> some View {
+        Group {
+            if #available(iOS 26.0, *) {
+                content.glassEffect(
+                    .clear,
+                    in: RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                )
+            } else {
+                content
+                    .background(
+                        RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
+                    }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+    }
+}
+
 struct PanelRow: View {
     let title: String
     var detail: String?
@@ -1261,8 +1264,8 @@ struct PanelRow: View {
                         .foregroundStyle(K.accent)
                 }
             }
-            .frame(minHeight: 46)
-            .padding(.horizontal, 16)
+            .frame(minHeight: 36)
+            .padding(.horizontal, 14)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1274,7 +1277,7 @@ struct PanelDivider: View {
         Rectangle()
             .fill(Color.white.opacity(0.08))
             .frame(height: 0.5)
-            .padding(.leading, 16)
+            .padding(.leading, 14)
     }
 }
 

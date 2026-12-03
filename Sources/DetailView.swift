@@ -45,7 +45,7 @@ struct DetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         #endif
-        .sheet(item: $playing) { episode in
+        .fullScreenCover(item: $playing) { episode in
             PlayerView(item: episode, client: client)
         }
         .task { await load() }

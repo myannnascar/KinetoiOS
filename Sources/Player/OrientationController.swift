@@ -1,31 +1,44 @@
 import SwiftUI
 import UIKit
 
-/// Requests an interface orientation for the scene that hosts the player.
+/// Controls the app-wide interface orientation while the player is on screen.
 ///
-/// SwiftUI has no public orientation API. Apple's supported path (iOS 16+) is
-/// `UIWindowScene.requestGeometryUpdate(.iOS(interfaceOrientations:))` on the
-/// scene, with the **topmost presented view controller** notified through
-/// `setNeedsUpdateOfSupportedInterfaceOrientations()` first — the player is
-/// presented as a `.sheet`, so the app's root controller is not the one that
-/// decides rotation. The app/window delegate's supported orientations are
-/// intersected with this controller's, which is why asking only the root was
-/// silently denied in M4-9/M4-11.
+/// Apple's `UIViewController.supportedInterfaceOrientations` docs state that
+/// rotation requires agreement between three gates: the app's supported
+/// orientations (Info.plist / app delegate), the root or topmost view
+/// controller **that fills the window**, and the device's capabilities.
+/// `UIWindowScene.requestGeometryUpdate` only *asks* — it cannot override a
+/// closed gate.
 ///
-/// This helper ONLY changes orientation — it never touches mpv's render
-/// surface, so it does not repeat the M3-1 black-screen bridge mistake.
+/// M4-12 asked only the VC gate via `requestGeometryUpdate` while the player
+/// was presented as a `.sheet`. A page sheet doesn't fill the window on iPhone,
+/// so the VC gate never applied and the request was denied. This revision
+/// opens the app gate through `AppDelegate.supportedInterfaceOrientationsFor`
+/// and presents the player with `.fullScreenCover`, so both gates agree.
 enum OrientationController {
+    /// Guarded because the app delegate is called on UIKit's callback thread.
+    private static let maskLock = NSLock()
+    private static var storedMask: UIInterfaceOrientationMask = .allButUpsideDown
+
+    /// Read from `AppDelegate.application(_:supportedInterfaceOrientationsFor:)`.
+    nonisolated static var allowedMask: UIInterfaceOrientationMask {
+        maskLock.lock()
+        defer { maskLock.unlock() }
+        return storedMask
+    }
+
     @MainActor
     static func lock(_ orientation: UIInterfaceOrientationMask) {
-        guard let scene = activeScene else { return }
-        guard let controller = scene.topViewController else { return }
+        maskLock.lock()
+        storedMask = orientation
+        maskLock.unlock()
 
-        // Tell the controller that decides rotation that its supported
-        // orientations changed *before* asking the scene for new geometry.
-        controller.setNeedsUpdateOfSupportedInterfaceOrientations()
+        guard let scene = activeScene else { return }
+        // Notify the root controller *before* requesting geometry — the app
+        // delegate mask changed, so the system must re-evaluate it.
+        scene.windows.first(where: { $0.isKeyWindow })?.rootViewController?
+            .setNeedsUpdateOfSupportedInterfaceOrientations()
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation)) { error in
-            // A denial is non-fatal (e.g. the sheet is still animating in);
-            // the next attempt retries. Kept for diagnostics only.
             NSLog("Orientation request denied: \(error.localizedDescription)")
         }
     }
@@ -36,12 +49,9 @@ enum OrientationController {
     }
 
     /// True when the scene is actually showing a landscape orientation.
-    /// Used to keep the player's toggle icon in sync with the device rather
-    /// than with an assumption.
     @MainActor
     static var isLandscape: Bool {
-        guard let scene = activeScene else { return false }
-        return scene.effectiveGeometry.interfaceOrientation.isLandscape
+        activeScene?.effectiveGeometry.interfaceOrientation.isLandscape ?? false
     }
 
     @MainActor
@@ -52,19 +62,5 @@ enum OrientationController {
             ?? UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
                 .first
-    }
-}
-
-private extension UIWindowScene {
-    /// The controller at the end of the presentation chain. A `.sheet` wraps
-    /// `PlayerView` in its own hosting controller above the root, and UIKit
-    /// intersects its supported orientations with the app's — so it is the
-    /// controller that must be told about an orientation change.
-    @MainActor
-    var topViewController: UIViewController? {
-        var controller = windows.first(where: { $0.isKeyWindow })?.rootViewController
-            ?? windows.first?.rootViewController
-        while let next = controller?.presentedViewController { controller = next }
-        return controller
     }
 }
