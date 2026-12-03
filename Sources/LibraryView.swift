@@ -141,9 +141,10 @@ struct LibraryView: View {
     private func heroSection(_ item: JFItem) -> some View {
         let backdropTag = item.backdropTag ?? item.artworkTag
         let imageType = item.backdropTag != nil ? "Backdrop" : "Primary"
-        let url: URL? = backdropTag.map {
-            URL(string: client.imageURL(itemID: item.id, imageType: imageType, tag: $0, width: 1400))
-        } ?? nil
+        var url: URL?
+        if let tag = backdropTag {
+            url = URL(string: client.imageURL(itemID: item.id, imageType: imageType, tag: tag, width: 1400))
+        }
 
         ZStack(alignment: .bottomLeading) {
             Backdrop(url: url, height: 510, topScrim: 0.68)
