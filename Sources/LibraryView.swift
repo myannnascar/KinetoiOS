@@ -139,15 +139,8 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func heroSection(_ item: JFItem) -> some View {
-        let backdropTag = item.backdropTag ?? item.artworkTag
-        let imageType = item.backdropTag != nil ? "Backdrop" : "Primary"
-        var url: URL?
-        if let tag = backdropTag {
-            url = URL(string: client.imageURL(itemID: item.id, imageType: imageType, tag: tag, width: 1400))
-        }
-
         ZStack(alignment: .bottomLeading) {
-            Backdrop(url: url, height: 510, topScrim: 0.68)
+            Backdrop(url: heroImageURL(item), height: 510, topScrim: 0.68)
 
             VStack(alignment: .leading, spacing: 14) {
                 Label("继续观看", systemImage: "play.circle.fill")
@@ -209,6 +202,12 @@ struct LibraryView: View {
             .padding(.horizontal, K.pagePadding)
             .padding(.bottom, 28)
         }
+    }
+
+    private func heroImageURL(_ item: JFItem) -> URL? {
+        guard let tag = item.backdropTag ?? item.artworkTag else { return nil }
+        let type = item.backdropTag != nil ? "Backdrop" : "Primary"
+        return URL(string: client.imageURL(itemID: item.id, imageType: type, tag: tag, width: 1400))
     }
 
     private var heroPlaceholder: some View {

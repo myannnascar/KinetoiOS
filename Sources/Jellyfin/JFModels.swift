@@ -279,3 +279,8 @@ struct JFLibraryView: Identifiable, Sendable {
         }
     }
 }
+
+extension JFLibraryView: Hashable {
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+    static func == (lhs: JFLibraryView, rhs: JFLibraryView) -> Bool { lhs.id == rhs.id }
+}
