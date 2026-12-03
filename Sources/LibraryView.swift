@@ -159,9 +159,9 @@ struct LibraryView: View {
     private func progressBar(_ fraction: Double) -> some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Rectangle().fill(.white.opacity(0.3))
+                Rectangle().fill(Color.white.opacity(0.3))
                 Rectangle()
-                    .fill(.accentColor)
+                    .fill(Color.accentColor)
                     .frame(width: geo.size.width * fraction)
             }
             .frame(height: 4, alignment: .bottom)

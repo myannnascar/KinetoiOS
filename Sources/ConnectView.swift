@@ -195,7 +195,7 @@ private struct LabeledField: View {
     @Binding var text: String
     var secure: Bool = false
     var keyboard: UIKeyboardType = .default
-    var autocapitalization: UITextAutocapitalizationType = .sentences
+    var autocapitalization: TextInputAutocapitalization = .never
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
