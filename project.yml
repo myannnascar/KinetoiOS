@@ -17,7 +17,8 @@ targets:
     sources:
       - path: Sources
     resources:
-      - path: Resources
+      - path: Resources/NotoSansCJKsc-Regular.otf
+      - path: Resources/OFL.txt
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.kineto.ios
