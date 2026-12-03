@@ -19,6 +19,13 @@ import UIKit
 /// - In-player toggle: we change the controller's mask and notify it; Apple's
 ///   `setNeedsUpdateOfSupportedInterfaceOrientations()` animates by default.
 enum OrientationController {
+    /// Posted once the presented player has rotated into landscape and the
+    /// scene geometry is settled. `PlayerView` waits for this before creating
+    /// the mpv rendering surface — activating it in portrait leaves its video
+    /// viewport sized for portrait, which produces the half-screen/black-band
+    /// corruption after rotation (M3-1 root-cause note in MPVVideoView.swift).
+    static let landscapeReadyNotification = Notification.Name("player.landscapeReady")
+
     /// Apply an orientation to the live player controller and let UIKit
     /// animate the change. No geometry re-request loop: repeated requests
     /// cancel the in-flight rotation animation and cause a snap.

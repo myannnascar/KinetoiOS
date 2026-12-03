@@ -32,6 +32,13 @@ struct PlayerView: View {
     @State private var current: JFItem
     @State private var siblings: [JFItem] = []
     @State private var loading = true
+    /// The mpv rendering surface is only created after the scene has rotated
+    /// to landscape. Activating it while portrait leaves its video viewport
+    /// sized for portrait, which corrupts the picture after rotation (half
+    /// screen + black bands). Until then the artwork cover stands in.
+    @State private var surfaceReady = false
+    /// Set by the landscape-ready notification; consumed by the wait loop.
+    @State private var readyFlag = false
     @State private var showControls = true
     @State private var landscape = true
     @State private var hideTask: Task<Void, Never>?
@@ -90,9 +97,14 @@ struct PlayerView: View {
             ZStack {
                 Color.black
 
-                MPVVideoPlayer(player: controller.player)
+                // Create the mpv surface only in landscape geometry (see
+                // `surfaceReady`). Before that, showing it would size mpv's
+                // video viewport for portrait and corrupt the frame later.
+                if surfaceReady {
+                    MPVVideoPlayer(player: controller.player)
+                }
 
-                if !controller.hasFrame {
+                if !surfaceReady || !controller.hasFrame {
                     coverLayer(size: size)
                         .transition(.opacity)
                 }
@@ -106,7 +118,10 @@ struct PlayerView: View {
                         .transition(.opacity)
                 }
 
-                if showControls {
+                // Chrome appears only in the settled landscape layout. During
+                // the initial rotation the artwork cover alone is shown, so
+                // there is no "flash of a portrait player" before the turn.
+                if showControls && surfaceReady {
                     scrim
                     controlsLayer(width: size.width, height: size.height)
                 }
@@ -147,6 +162,9 @@ struct PlayerView: View {
         .ignoresSafeArea()
         #if os(iOS)
         .statusBarHidden(true)
+        .onReceive(NotificationCenter.default.publisher(for: OrientationController.landscapeReadyNotification)) { _ in
+            readyFlag = true
+        }
         #endif
         .task { await begin() }
         .onChange(of: controller.ready) { _, ready in
@@ -1328,13 +1346,14 @@ struct PlayerView: View {
     /// here — that would compete with the presentation animation and snap.
     private func begin() async {
         syncOrientation()
-        // Reflect the settled geometry in the toggle icon once the present
-        // fade + 90° rotation have completed; this never requests geometry again.
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(900))
-            guard !Task.isCancelled else { return }
-            syncOrientation()
-        }
+
+        #if os(iOS)
+        // Wait for the scene to finish rotating to landscape before creating
+        // the mpv surface and starting playback. Doing it in portrait is what
+        // left mpv's video viewport half-width after the rotation.
+        await waitForLandscapeReady()
+        #endif
+        surfaceReady = true
         await Task.yield()
 
         // The season list only feeds previous/next, so it must never gate the
@@ -1344,7 +1363,25 @@ struct PlayerView: View {
         siblings = await queue
         prefetchNeighbours()
         scheduleHide()
+
+        // Reflect the settled geometry in the toggle icon (never requests
+        // geometry again — the rotation is already complete by now).
+        syncOrientation()
     }
+
+    #if os(iOS)
+    /// Suspends until `.onReceive` flips `readyFlag` (landscape rotation
+    /// settled), or a short fallback timeout. Polling a @MainActor flag avoids
+    /// the double-resume hazard of a continuation with two wake sources.
+    @MainActor
+    private func waitForLandscapeReady() async {
+        guard !surfaceReady else { return }
+        let deadline = Date().addingTimeInterval(1.2)
+        while !readyFlag && !surfaceReady && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+    }
+    #endif
 
     private func fetchSiblings() async -> [JFItem] {
         guard item.isEpisode, let seriesID = item.seriesId, let seasonID = item.seasonId else { return [] }

@@ -129,6 +129,11 @@ struct PlayerPresenter: UIViewControllerRepresentable {
                     guard let controller, !controller.isBeingDismissed,
                           !controller.didRequestClose else { return }
                     controller.setPlayerOrientation(.landscapeRight)
+                    // Let the 90° rotation settle, then tell PlayerView it is
+                    // safe to create the mpv surface in landscape geometry.
+                    try? await Task.sleep(for: .milliseconds(450))
+                    guard !controller.isBeingDismissed, !controller.didRequestClose else { return }
+                    NotificationCenter.default.post(name: OrientationController.landscapeReadyNotification, object: nil)
                 }
             }
         } else if item == nil,
