@@ -22,7 +22,12 @@ struct DetailView: View {
             model: model,
             imageURL: artwork,
             onBack: { dismiss() },
-            onPlay: { playing = $0 },
+            onPlay: { episode in
+                // Start the two metadata requests now: by the time the player has
+                // presented, they are usually already answered.
+                PlaybackPreflight.shared.prefetch(episode, client: client)
+                playing = episode
+            },
             onSeason: { seasonID in Task { await loadEpisodes(seasonID: seasonID) } },
             onRetry: { Task { await load() } }
         )

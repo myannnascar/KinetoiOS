@@ -132,11 +132,20 @@ struct JFClient: Sendable {
         return response.items
     }
 
+    /// Fields an episode row actually reads. `detailFields` also asks for People,
+    /// Studios and MediaStreams, which makes a 24-episode season hundreds of KB
+    /// of cast data nobody displays — and that payload sits in front of the
+    /// player's previous/next lookup.
+    private static let episodeFields = [
+        "Overview", "RunTimeTicks", "IndexNumber", "ParentIndexNumber",
+        "UserData", "PrimaryImageAspectRatio"
+    ].joined(separator: ",")
+
     /// Episodes of one server-defined season. `seasonId` is an official query
     /// parameter of GET /Shows/{seriesId}/Episodes (TvShowsController.cs).
     func episodes(seriesID: String, seasonID: String) async throws -> [JFItem] {
         let response: JFItemsResponse = try await get(
-            "/Shows/\(seriesID)/Episodes?seasonId=\(seasonID)&fields=\(Self.detailFields)&enableImages=true"
+            "/Shows/\(seriesID)/Episodes?seasonId=\(seasonID)&fields=\(Self.episodeFields)&enableImages=true"
         )
         return response.items
     }

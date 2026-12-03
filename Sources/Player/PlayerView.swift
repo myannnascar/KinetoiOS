@@ -73,6 +73,11 @@ struct PlayerView: View {
 
                 MPVVideoPlayer(player: controller.player)
 
+                if !controller.hasFrame {
+                    coverLayer(size: size)
+                        .transition(.opacity)
+                }
+
                 gestureLayer(size: size)
 
                 subtitleLayer
@@ -129,10 +134,42 @@ struct PlayerView: View {
             controller.stop()
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showControls)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: controller.hasFrame)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: panel)
     }
 
     // MARK: - Video layer
+
+    /// The title's own artwork stands in for the video until mpv presents its
+    /// first frame. It is almost always already in the image cache (the detail
+    /// page just showed it), so this is a cross-fade, not a second load.
+    private func coverLayer(size: CGSize) -> some View {
+        ZStack {
+            Color.black
+            if let url = coverURL {
+                Artwork(url: url, contentMode: .fill)
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                LinearGradient(
+                    colors: [Color.black.opacity(0.25), Color.black.opacity(0.65)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .allowsHitTesting(false)
+    }
+
+    private var coverURL: URL? {
+        if let tag = current.backdropTag {
+            return URL(string: client.imageURL(itemID: current.id, imageType: "Backdrop", tag: tag, width: 1400))
+        }
+        if let tag = current.artworkTag {
+            return URL(string: client.imageURL(itemID: current.id, imageType: "Primary", tag: tag, width: 1000))
+        }
+        return nil
+    }
 
     private var needsLoadingPill: Bool {
         controller.errorMessage == nil
@@ -928,8 +965,12 @@ struct PlayerView: View {
         landscape = true
         await Task.yield()
 
-        siblings = await fetchSiblings()
+        // The season list only feeds previous/next, so it must never gate the
+        // first frame: both start together and the queue is filled in after.
+        async let queue = fetchSiblings()
         await load(current)
+        siblings = await queue
+        prefetchNeighbours()
         scheduleHide()
     }
 
@@ -953,31 +994,31 @@ struct PlayerView: View {
         current = target
 
         do {
-            let info = try await client.playbackInfo(id: target.id)
-            let meta = try await client.itemMeta(id: target.id)
-            let mediaID = info.mediaSources?.first?.id ?? meta.mediaSourceID
-            guard let url = URL(string: client.streamURL(itemID: target.id, mediaSourceID: mediaID)) else {
-                controller.fail("无效的播放地址")
-                loading = false
-                return
-            }
-            techLine = meta.videoStream?.technicalLine ?? ""
-            let session = JFSession(
-                itemID: target.id,
-                mediaSourceID: mediaID,
-                playSessionID: info.playSessionID ?? meta.playSessionID
-            )
+            // Already in flight since the tap (or since the previous episode
+            // started), so this usually returns without touching the network.
+            let prepared = try await PlaybackPreflight.shared.take(target, client: client)
+            techLine = prepared.techLine
             controller.play(
-                url: url,
-                startSeconds: Double(meta.resumeTicks) / 1e7,
+                url: prepared.url,
+                startSeconds: prepared.startSeconds,
                 client: client,
-                session: session,
-                externalSubtitles: meta.subtitleStreams
+                session: prepared.session,
+                externalSubtitles: prepared.externalSubtitles
             )
         } catch {
             controller.fail("\(error)")
         }
         loading = false
+        prefetchNeighbours()
+    }
+
+    /// Warm the neighbours while this episode plays, so "next episode" and the
+    /// auto-advance countdown start instantly instead of after two round trips.
+    private func prefetchNeighbours() {
+        guard let index = siblingIndex else { return }
+        for offset in [1, -1] where siblings.indices.contains(index + offset) {
+            PlaybackPreflight.shared.prefetch(siblings[index + offset], client: client)
+        }
     }
 
     /// Auto-advance after the file ends (user request). The countdown can be

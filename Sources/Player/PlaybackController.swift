@@ -24,6 +24,10 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var finished = false
     /// "硬解 · VideoToolbox" / "软解", reported by mpv instead of guessed.
     @Published private(set) var decoderLine: String?
+    /// First frame is on screen. The player covers the black canvas with the
+    /// title's artwork until this flips, so opening a video looks like a
+    /// cross-fade instead of a blank wait.
+    @Published private(set) var hasFrame = false
 
     /// MPVUI renders no Chinese glyphs itself (official: "MPVUI ships no fonts").
     /// Intercept plain-text subtitles and draw them with SwiftUI's system font,
@@ -63,6 +67,10 @@ final class PlaybackController: ObservableObject {
             "sub-shadow-offset": "1"
         ],
         automaticallyPlays: true,
+        // mpv's cache-pause gate: waiting for a whole second of media before the
+        // first frame is a visible delay on every single play. 400ms is enough to
+        // stay smooth on a LAN and starts noticeably sooner.
+        initialBufferDuration: .milliseconds(400),
         logLevel: .error
     ))
     private var client: JFClient?
@@ -111,6 +119,7 @@ final class PlaybackController: ObservableObject {
         self.externalSubtitles = externalSubtitles
         errorMessage = nil
         finished = false
+        hasFrame = false
         decoderLine = nil
 
         player.load(url, playAutomatically: true, startTime: .seconds(max(0, startSeconds)))
@@ -215,6 +224,7 @@ final class PlaybackController: ObservableObject {
         duration = 0
         subtitleText = ""
         finished = false
+        hasFrame = false
         decoderLine = nil
 
         if let client, let session {
@@ -236,16 +246,20 @@ final class PlaybackController: ObservableObject {
                     text += " err=\(error.message)"
                     errorMessage = error.message
                 }
-                statusText = text
-                ready = player.isPlaybackReady
-                isPaused = player.isPaused
-                subtitleTracks = player.subtitleTracks
-                audioTracks = player.audioTracks
-                volume = player.volume
-                isMuted = player.isMuted
-                playbackRate = player.playbackRate
-                selectedSubtitleID = player.selectedSubtitle()?.id
-                decoderLine = Self.decoderLine(player)
+                // Only publish real changes: @Published fires on every assignment,
+                // and this pump runs twice a second. Re-publishing identical
+                // values re-evaluated the whole player body — including the video
+                // view's ancestor chain — for nothing.
+                assign(\.statusText, text)
+                assign(\.ready, player.isPlaybackReady)
+                assign(\.isPaused, player.isPaused)
+                assign(\.subtitleTracks, player.subtitleTracks)
+                assign(\.audioTracks, player.audioTracks)
+                assign(\.volume, player.volume)
+                assign(\.isMuted, player.isMuted)
+                assign(\.playbackRate, player.playbackRate)
+                assign(\.selectedSubtitleID, player.selectedSubtitle()?.id)
+                assign(\.decoderLine, Self.decoderLine(player))
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
@@ -257,10 +271,27 @@ final class PlaybackController: ObservableObject {
             guard let self else { return }
             for await event in player.makeEventStream() {
                 if Task.isCancelled { return }
-                if case let .stateChanged(state) = event.change, state == .ended {
-                    finished = true
+                switch event.change {
+                case let .stateChanged(state):
+                    if state == .ended { finished = true }
+                    if state == .playing { hasFrame = true }
+                case let .readinessChanged(ready):
+                    // mpv fires this on the playback restart, i.e. the first
+                    // presented frame — the moment the artwork cover can go.
+                    if ready { hasFrame = true }
+                default:
+                    break
                 }
             }
+        }
+    }
+
+    private func assign<T: Equatable>(
+        _ keyPath: ReferenceWritableKeyPath<PlaybackController, T>,
+        _ value: T
+    ) {
+        if self[keyPath: keyPath] != value {
+            self[keyPath: keyPath] = value
         }
     }
 

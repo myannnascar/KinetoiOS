@@ -19,7 +19,11 @@ struct LibraryView: View {
                 imageURL: artwork,
                 accountName: state.userName,
                 serverName: state.serverHost,
-                onPlay: { playing = $0 },
+                onPlay: { item in
+                    // Resolve the stream while the sheet is animating in.
+                    PlaybackPreflight.shared.prefetch(item, client: client)
+                    playing = item
+                },
                 onOpen: { detailItem = $0 },
                 onShowAll: { collection = $0 },
                 onSearch: { searchPresented = true },
