@@ -28,9 +28,29 @@ final class PlaybackController: ObservableObject {
     /// (official API comment). Those need a real CJK font, so we bundle
     /// Noto Sans CJK SC (SIL OFL) and force it as the ASS font family — otherwise
     /// effect subtitles show □ boxes even though SRT looks correct.
+    /// mpv/libass scans a *directory* for fonts. XcodeGen may place resources
+    /// either at the bundle root or inside `Resources/`, so normalize both into
+    /// one Application Support directory before the player is created.
+    private static let subtitleFontsDir: String = {
+        let fm = FileManager.default
+        let dir = (fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory).appendingPathComponent("Fonts", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let candidates = [
+            Bundle.main.url(forResource: "NotoSansCJKsc-Regular", withExtension: "otf"),
+            Bundle.main.bundleURL.appendingPathComponent("Resources/NotoSansCJKsc-Regular.otf")
+        ]
+        let destination = dir.appendingPathComponent("NotoSansCJKsc-Regular.otf")
+        if !fm.fileExists(atPath: destination.path),
+           let source = candidates.compactMap({ $0 }).first(where: { fm.fileExists(atPath: $0.path) }) {
+            try? fm.copyItem(at: source, to: destination)
+        }
+        return dir.path
+    }()
+
     let player = MPVPlayer(configuration: .init(
         additionalOptions: [
-            "sub-fonts-dir": Bundle.main.resourcePath ?? Bundle.main.bundlePath,
+            "sub-fonts-dir": PlaybackController.subtitleFontsDir,
             "sub-font": "Noto Sans CJK SC",
             "sub-ass-force-style": "FontName=Noto Sans CJK SC",
             "sub-border-size": "2",
