@@ -81,8 +81,9 @@ struct PlayerView: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .background(Color.white.opacity(0.12), in: Circle())
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7) }
             }
             .buttonStyle(.plain)
             .accessibilityLabel("返回")
@@ -105,8 +106,9 @@ struct PlayerView: View {
                 Image(systemName: landscape ? "rectangle.portrait" : "rectangle")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .background(Color.white.opacity(0.12), in: Circle())
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7) }
             }
             .buttonStyle(.plain)
             .accessibilityLabel("切换横竖屏")
@@ -188,12 +190,12 @@ struct PlayerView: View {
         .padding(.vertical, 14)
         .padding(.bottom, 12)
         .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color.black.opacity(0.62))
+            RoundedRectangle(cornerRadius: K.radiusCard, style: .continuous)
+                .fill(.ultraThinMaterial)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: K.radiusCard, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7)
         }
         .padding(.horizontal, landscape ? 40 : 12)
         .padding(.bottom, landscape ? 18 : 26)

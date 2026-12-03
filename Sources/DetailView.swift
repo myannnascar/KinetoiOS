@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// A real title page. Series open here first: seasons and episodes come from
-/// Jellyfin (`/Shows/{id}/Seasons`, `/Shows/{id}/Episodes?seasonId=...`) and only
-/// an explicit tap on an episode starts playback. Movies get the same page with
-/// a direct Play action instead of a season picker.
+/// Title page shared by movies and series. Series never start playback here:
+/// season/episode data comes from Jellyfin and only an explicit episode tap
+/// opens the player. Layout is one continuous cinematic surface — artwork fills
+/// the screen, text and controls float on the same scrim.
 struct DetailView: View {
     let item: JFItem
     let client: JFClient
@@ -17,9 +17,9 @@ struct DetailView: View {
     @State private var errorMessage: String?
     @State private var overviewExpanded = false
     @State private var playing: JFItem?
+    @State private var backdropSelection = 0
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     init(item: JFItem, client: JFClient) {
         self.item = item
@@ -29,35 +29,55 @@ struct DetailView: View {
 
     var body: some View {
         ZStack {
-            K.background.ignoresSafeArea()
+            CinematicBackdrop(
+                urls: backdropURLs,
+                selection: $backdropSelection,
+                topScrim: 0.42,
+                bottomScrim: 0.99
+            )
+            .ignoresSafeArea()
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    hero
-                    VStack(alignment: .leading, spacing: 30) {
-                        identity
-                        playAction
-                        if detail.isSeries {
-                            seasonSection
-                        } else {
-                            movieExtras
-                        }
+                LazyVStack(alignment: .leading, spacing: 30) {
+                    identity
+                    if detail.isSeries {
+                        seasonSection
+                    } else {
+                        movieExtras
                     }
-                    .padding(.horizontal, K.pagePadding)
-                    .padding(.top, -64)
-                    .padding(.bottom, 56)
+                    if let cast = detail.people, !cast.isEmpty {
+                        castSection(cast)
+                    }
+                    if let error = errorMessage {
+                        errorBanner(error)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, K.pagePadding)
+                .padding(.top, 108)
+                .padding(.bottom, 64)
             }
+            .frame(maxWidth: .infinity)
 
             if loading {
                 ZStack {
-                    K.background.opacity(0.8).ignoresSafeArea()
-                    ProgressView("正在读取影片信息…")
-                        .foregroundStyle(K.textMuted)
+                    K.background.opacity(0.82).ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        ProgressView().tint(K.accent)
+                        Text("正在读取影片信息…")
+                            .font(.footnote)
+                            .foregroundStyle(K.textMuted)
+                    }
                 }
             }
         }
         .overlay(alignment: .topLeading) { backButton }
+        .overlay(alignment: .topTrailing) {
+            BackdropDots(count: backdropURLs.count, selection: backdropSelection)
+                .padding(.trailing, K.pagePadding)
+                .padding(.top, 30)
+        }
+        .navigationBarBackButtonHidden(true)
         .sheet(item: $playing) { episode in
             PlayerView(item: episode, client: client)
         }
@@ -68,27 +88,7 @@ struct DetailView: View {
         }
     }
 
-    // MARK: - Hero
-
-    private var hero: some View {
-        ZStack(alignment: .bottomLeading) {
-            Backdrop(url: backdropURL, height: 440, topScrim: 0.55)
-            VStack(alignment: .leading, spacing: 10) {
-                Text(detail.isEpisode ? detail.seriesName ?? detail.name : detail.name)
-                    .font(.largeTitle.weight(.bold))
-                    .foregroundStyle(K.text)
-                    .lineLimit(2)
-                if let tagline = detail.taglines?.first, !tagline.isEmpty {
-                    Text(tagline)
-                        .font(.subheadline)
-                        .foregroundStyle(K.textMuted)
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, K.pagePadding)
-            .padding(.bottom, 26)
-        }
-    }
+    // MARK: - Chrome
 
     private var backButton: some View {
         Button { dismiss() } label: {
@@ -96,12 +96,12 @@ struct DetailView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(K.text)
                 .frame(minWidth: 44, minHeight: 44)
-                .background(K.background.opacity(0.5), in: Circle())
-                .overlay { Circle().stroke(K.hairline, lineWidth: 0.5) }
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay { Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7) }
         }
         .buttonStyle(.plain)
-        .padding(.leading, 12)
-        .padding(.top, 10)
+        .padding(.leading, K.pagePadding - 6)
+        .padding(.top, 14)
         .accessibilityLabel("返回")
     }
 
@@ -109,43 +109,27 @@ struct DetailView: View {
 
     private var identity: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .bottom, spacing: 16) {
-                Artwork(url: posterURL)
-                    .frame(width: 112, height: 168)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(K.hairline, lineWidth: 0.5)
-                    }
-                    .shadow(color: .black.opacity(0.6), radius: 16, y: 8)
+            Label(detail.isSeries ? "剧集" : detail.isMovie ? "电影" : detail.type,
+                  systemImage: detail.isSeries ? "tv" : "film")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(K.accent)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    factRow
-                    if let genres = detail.genres, !genres.isEmpty {
-                        Text(genres.prefix(3).joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(K.textMuted)
-                            .lineLimit(2)
-                    }
-                    if let rating = detail.communityRating, rating > 0 {
-                        HStack(spacing: 5) {
-                            Image(systemName: "star.fill")
-                                .foregroundStyle(K.accent)
-                            Text(String(format: "%.1f", rating))
-                                .font(.subheadline.weight(.semibold))
-                            if let official = detail.officialRating {
-                                Text(official)
-                                    .font(.caption2.weight(.bold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(K.surfaceRaised, in: Capsule())
-                                    .foregroundStyle(K.textMuted)
-                            }
-                        }
-                    }
-                }
-                .padding(.bottom, 4)
+            Text(detail.isEpisode ? detail.seriesName ?? detail.name : detail.name)
+                .font(.system(size: 34, weight: .heavy, design: .rounded))
+                .foregroundStyle(K.text)
+                .lineLimit(3)
+                .shadow(color: .black.opacity(0.55), radius: 12, y: 4)
+
+            if let tagline = detail.taglines?.first, !tagline.isEmpty {
+                Text(tagline)
+                    .font(.subheadline)
+                    .foregroundStyle(K.textMuted)
+                    .lineLimit(2)
             }
+
+            metadataRow
+
+            PrimaryAction(title: actionTitle, disabled: !canPlay) { play() }
 
             if let overview = detail.overview, !overview.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -162,171 +146,221 @@ struct DetailView: View {
                     .buttonStyle(.plain)
                 }
             }
+        }
+    }
 
-            if let cast = detail.people, !cast.isEmpty {
-                let names = cast.compactMap { $0.name }.prefix(5).joined(separator: "、")
-                Text("主演：\(names)")
-                    .font(.caption)
-                    .foregroundStyle(K.textFaint)
-            }
-
-            if let error = errorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .textSelection(.enabled)
+    private var metadataRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if let rating = detail.communityRating, rating > 0 {
+                    metaPill(Text(Image(systemName: "star.fill")) + Text(" \(String(format: "%.1f", rating))"))
+                }
+                if let year = detail.year { metaPill(year) }
+                if let duration = detail.durationText { metaPill(duration) }
+                if let official = detail.officialRating { metaPill(official) }
+                if let genres = detail.genres, !genres.isEmpty {
+                    ForEach(genres.prefix(3), id: \.self) { genre in
+                        metaPill(genre)
+                    }
+                }
+                if detail.isSeries, let count = detail.episodeCount {
+                    metaPill("\(count) 集")
+                }
             }
         }
     }
 
-    private var factRow: some View {
-        HStack(spacing: 8) {
-            if let year = detail.year { Text(year) }
-            if let duration = detail.durationText { Text(duration) }
-            if detail.isSeries, let count = detail.episodeCount {
-                Text("\(count) 集")
-            }
-            if let season = detail.parentIndexNumber, let episode = detail.indexNumber {
-                Text("S\(season) · E\(episode)")
-            }
-        }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(K.textMuted)
+    private func metaPill(_ label: Text) -> some View {
+        label
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(K.textMuted)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 30)
+            .background(Capsule().fill(Color.white.opacity(0.10)))
+            .overlay { Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6) }
     }
 
-    // MARK: - Action
+    private func metaPill(_ title: String) -> some View {
+        metaPill(Text(title))
+    }
 
-    private var playAction: some View {
-        Button {
-            if let resumeEpisode { playing = resumeEpisode }
-            else if detail.isSeries { if let first = episodes.first { playing = first } }
-            else if detail.isEpisode || detail.isMovie { playing = detail }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 15))
-                Text(actionTitle)
-                    .font(.headline)
-            }
-            .foregroundStyle(K.background)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 50)
-            .background(K.brandGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(detail.isSeries && episodes.isEmpty && resumeEpisode == nil)
-        .opacity(detail.isSeries && episodes.isEmpty && resumeEpisode == nil ? 0.45 : 1)
+    private var canPlay: Bool {
+        resumeEpisode != nil || !episodes.isEmpty || detail.isEpisode || detail.isMovie
     }
 
     private var actionTitle: String {
         if let resume = resumeEpisode {
             return "继续播放 \(Self.episodeCode(resume)) \(resume.name)"
         }
-        if detail.isSeries { return "播放第一集" }
-        return "播放"
+        return detail.isSeries ? "播放第一集" : "播放"
+    }
+
+    private func play() {
+        if let resumeEpisode {
+            playing = resumeEpisode
+        } else if detail.isSeries {
+            if let first = episodes.first { playing = first }
+        } else if detail.isEpisode || detail.isMovie {
+            playing = detail
+        }
     }
 
     // MARK: - Seasons / episodes
 
     private var seasonSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            blockTitle("选集", subtitle: seasons.isEmpty ? nil : "\(seasons.count) 季 · 来自服务器")
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("选集")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(K.text)
+                    Text(seasons.isEmpty ? "读取季信息…" : "\(seasons.count) 季 · 来自服务器")
+                        .font(.caption)
+                        .foregroundStyle(K.textMuted)
+                }
+                Spacer()
+                if seasons.count > 1 {
+                    seasonMenu
+                }
+            }
 
             if seasons.isEmpty {
                 Text("服务器没有返回季信息。")
                     .font(.footnote)
                     .foregroundStyle(K.textFaint)
+                    .padding(.vertical, 20)
+            } else if seasons.count > 1 {
+                seasonChips
+            }
+
+            if episodes.isEmpty {
+                HStack {
+                    Spacer()
+                    ProgressView().tint(K.accent)
+                    Spacer()
+                }
+                .padding(.vertical, 30)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(seasons, id: \.id) { season in
-                            Button { selectedSeasonID = season.id } label: {
-                                Text(season.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(season.id == selectedSeasonID ? K.background : K.textMuted)
-                                    .padding(.horizontal, 16)
-                                    .frame(minHeight: 44)
-                                    .background(
-                                        Capsule().fill(season.id == selectedSeasonID ? K.accent : K.surface)
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                    LazyHStack(spacing: 14) {
+                        ForEach(episodes) { episode in
+                            episodeCard(episode)
                         }
                     }
-                }
-                .padding(.horizontal, -K.pagePadding)
-
-                if episodes.isEmpty {
-                    HStack {
-                        Spacer()
-                        ProgressView().tint(K.accent)
-                        Spacer()
-                    }
-                    .padding(.vertical, 30)
-                } else {
-                    LazyVStack(spacing: 16) {
-                        ForEach(episodes, id: \.id) { episode in
-                            episodeRow(episode)
-                        }
-                    }
+                    .padding(.horizontal, K.pagePadding)
+                    .padding(.vertical, 4)
                 }
             }
         }
     }
 
-    private func episodeRow(_ episode: JFItem) -> some View {
+    private var seasonMenu: some View {
+        Menu {
+            ForEach(seasons) { season in
+                Button {
+                    selectedSeasonID = season.id
+                } label: {
+                    Label(season.name, systemImage: season.id == selectedSeasonID ? "checkmark" : "")
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(selectedSeasonName)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(K.text)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 38)
+            .glassCapsule()
+        }
+    }
+
+    private var seasonChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(seasons) { season in
+                    Button { selectedSeasonID = season.id } label: {
+                        Text(season.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(season.id == selectedSeasonID ? K.background : K.textMuted)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 38)
+                            .background(
+                                Capsule().fill(season.id == selectedSeasonID ? Color.white : Color.white.opacity(0.09))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, K.pagePadding)
+        }
+    }
+
+    private var selectedSeasonName: String {
+        seasons.first { $0.id == selectedSeasonID }?.name ?? "选择季"
+    }
+
+    private func episodeCard(_ episode: JFItem) -> some View {
         let progress = Self.progressFraction(episode)
         return Button { playing = episode } label: {
-            HStack(alignment: .top, spacing: 12) {
-                ZStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                ZStack(alignment: .bottomLeading) {
                     Artwork(url: stillURL(episode))
-                        .frame(width: 116, height: 68)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 190, height: 110)
+                        .clipped()
+
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(0.78)],
+                        startPoint: .center,
+                        endPoint: .bottom
+                    )
+
+                    if let code = episodeCodeCompact(episode) {
+                        Text(code)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(K.text)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.black.opacity(0.55)))
+                            .padding(8)
+                    }
+
                     if progress > 0 {
                         ProgressLine(fraction: progress, height: 3)
-                            .padding(.horizontal, 6)
-                            .padding(.bottom, 6)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 7)
                     }
                 }
+                .frame(width: 190, height: 110)
+                .clipShape(RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("\(Self.episodeCode(episode)) \(episode.name)")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(episode.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(K.text)
+                        .lineLimit(1)
+                    Text(episode.overview ?? episode.durationText ?? "")
+                        .font(.caption)
+                        .foregroundStyle(K.textMuted)
                         .lineLimit(2)
-                    if let overview = episode.overview, !overview.isEmpty {
-                        Text(overview)
-                            .font(.caption)
-                            .foregroundStyle(K.textMuted)
-                            .lineLimit(2)
-                    }
-                    HStack(spacing: 8) {
-                        if let duration = episode.durationText {
-                            Text(duration)
-                        }
-                        if episode.userData?.played == true {
-                            Label("已看", systemImage: "checkmark.circle.fill")
-                        }
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(K.textFaint)
+                        .frame(height: 32, alignment: .top)
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "play.circle")
-                    .font(.title3)
-                    .foregroundStyle(K.accent)
             }
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
+            .frame(width: 190, alignment: .leading)
+            .padding(10)
+            .glassSurface(radius: K.radiusCard)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("播放 \(Self.episodeCode(episode)) \(episode.name)")
     }
 
-    // MARK: - Movie extras
+    // MARK: - Movie extras / cast
 
     private var movieExtras: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeading(title: "影片信息", subtitle: nil)
             if let studios = detail.studios?.compactMap({ $0.name }), !studios.isEmpty {
                 InfoRow(title: "出品", value: studios.joined(separator: "、"))
             }
@@ -339,34 +373,69 @@ struct DetailView: View {
         }
     }
 
-    private func blockTitle(_ title: String, subtitle: String?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(K.text)
-            if let subtitle {
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(K.textMuted)
+    private func castSection(_ cast: [JFPerson]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeading(title: "演职员", subtitle: nil)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    ForEach(cast.prefix(12), id: \.name) { person in
+                        VStack(spacing: 6) {
+                            Circle()
+                                .fill(Color.white.opacity(0.10))
+                                .frame(width: 56, height: 56)
+                                .overlay {
+                                    Text(String((person.name ?? "?").prefix(1)))
+                                        .font(.title3.weight(.semibold))
+                                        .foregroundStyle(K.textMuted)
+                                }
+                            Text(person.name ?? "")
+                                .font(.caption2)
+                                .foregroundStyle(K.textMuted)
+                                .lineLimit(1)
+                        }
+                        .frame(width: 64)
+                    }
+                }
+                .padding(.horizontal, K.pagePadding)
             }
+            }
+    }
+
+    private func errorBanner(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.orange)
+            .textSelection(.enabled)
+            .padding(12)
+            .glassSurface(radius: K.radiusSmall)
+    }
+
+    // MARK: - Artwork URLs
+
+    private var backdropURLs: [URL] {
+        var result: [URL] = []
+        var seen = Set<String>()
+
+        func append(_ itemID: String, _ type: String, _ tag: String?) {
+            guard let tag else { return }
+            let string = client.imageURL(itemID: itemID, imageType: type, tag: tag, width: 1600)
+            guard seen.insert(string).inserted, let url = URL(string: string) else { return }
+            result.append(url)
         }
-    }
 
-    // MARK: - URLs
-
-    private var backdropURL: URL? {
-        guard let tag = detail.backdropTag else { return nil }
-        return URL(string: client.imageURL(itemID: detail.id, imageType: "Backdrop", tag: tag, width: 1200))
-    }
-
-    private var posterURL: URL? {
-        guard let tag = detail.artworkTag else { return nil }
-        return URL(string: client.imageURL(itemID: detail.id, imageType: "Primary", tag: tag, width: 400))
+        append(detail.id, "Backdrop", detail.backdropTag)
+        append(detail.id, "Primary", detail.artworkTag)
+        append(detail.id, "Primary", detail.seriesPrimaryImageTag)
+        for episode in episodes.prefix(5) {
+            append(episode.id, "Primary", episode.episodeStillTag)
+        }
+        return result
     }
 
     private func stillURL(_ episode: JFItem) -> URL? {
-        guard let tag = episode.episodeStillTag else { return nil }
-        return URL(string: client.imageURL(itemID: episode.id, imageType: "Primary", tag: tag, width: 360))
+        let tag = episode.episodeStillTag ?? detail.artworkTag
+        guard let tag else { return nil }
+        return URL(string: client.imageURL(itemID: episode.id, imageType: "Primary", tag: tag, width: 420))
     }
 
     // MARK: - Data
@@ -389,6 +458,7 @@ struct DetailView: View {
             let resumable = (try? await client.resume(limit: 80))?.items ?? []
             resumeEpisode = resumable.first {
                 $0.seriesName?.caseInsensitiveCompare(full.name) == .orderedSame
+                    || $0.id == full.id
             }
         } catch {
             errorMessage = "读取详情失败：\(error)"
@@ -406,6 +476,12 @@ struct DetailView: View {
     private static func episodeCode(_ item: JFItem) -> String {
         guard let episode = item.indexNumber else { return "" }
         if let season = item.parentIndexNumber { return "S\(season) E\(episode)" }
+        return "E\(episode)"
+    }
+
+    private func episodeCodeCompact(_ item: JFItem) -> String? {
+        guard let episode = item.indexNumber else { return nil }
+        if let season = item.parentIndexNumber { return "E\(episode) · 第\(season)季" }
         return "E\(episode)"
     }
 

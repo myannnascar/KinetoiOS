@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// Home. The information architecture is entirely server-driven: the section
-/// list, the section names and the artwork all come from `/UserViews`. The app
-/// never invents a category. Visually it is one continuous cinematic surface —
-/// full-bleed hero, floating chrome, and identical cards in every section.
+/// Home. Categories, names and artwork are all server-driven (`/UserViews`).
+/// The screen is one continuous cinematic surface: a rotating full-screen
+/// backdrop, text and controls floating on it, and every section living on the
+/// same canvas instead of inside a separate card.
 struct LibraryView: View {
     let client: JFClient
     @ObservedObject var state: AppState
@@ -12,52 +12,74 @@ struct LibraryView: View {
     @State private var resume: [JFItem] = []
     @State private var upNext: [JFItem] = []
     @State private var sectionItems: [String: [JFItem]] = [:]
+    @State private var heroItems: [JFItem] = []
+    @State private var heroSelection = 0
+    @State private var selectedViewID: String?
     @State private var detailItem: JFItem?
     @State private var collection: JFLibraryView?
     @State private var playing: JFItem?
     @State private var searchPresented = false
     @State private var message: String?
     @State private var loading = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack {
             ZStack {
-                K.background.ignoresSafeArea()
+                CinematicBackdrop(
+                    urls: backdropURLs,
+                    selection: $heroSelection,
+                    topScrim: 0.36,
+                    bottomScrim: 0.99
+                )
+                .ignoresSafeArea()
 
                 ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 36) {
-                        if let hero = resume.first ?? fallbackHero {
-                            heroSection(hero)
-                        } else {
-                            heroPlaceholder
-                        }
+                    LazyVStack(alignment: .leading, spacing: 34) {
+                        heroOverlay
+                        libraryFilter
 
-                        libraryChips
-                        if !resume.isEmpty {
+                        if selectedViewID == nil && !resume.isEmpty {
                             carousel(title: "继续观看", subtitle: "接着上次的位置", items: resume, style: .landscape)
                         }
-                        if !upNext.isEmpty {
+                        if selectedViewID == nil && !upNext.isEmpty {
                             carousel(title: "接下来观看", subtitle: "服务器的下一集", items: upNext, style: .landscape)
                         }
-                        ForEach(views) { view in
-                            if let items = sectionItems[view.id], !items.isEmpty {
+
+                        if let selectedView {
+                            if let items = sectionItems[selectedView.id], !items.isEmpty {
                                 carousel(
-                                    title: view.name,
-                                    subtitle: Self.typeLabel(view.collectionType),
+                                    title: selectedView.name,
+                                    subtitle: Self.typeLabel(selectedView.collectionType),
                                     items: items,
-                                    style: view.collectionType == "movies" ? .portrait : .landscape,
-                                    view: view
+                                    style: selectedView.collectionType == "movies" ? .portrait : .landscape,
+                                    view: selectedView
                                 )
                             }
+                        } else {
+                            ForEach(views) { view in
+                                if let items = sectionItems[view.id], !items.isEmpty {
+                                    carousel(
+                                        title: view.name,
+                                        subtitle: Self.typeLabel(view.collectionType),
+                                        items: items,
+                                        style: view.collectionType == "movies" ? .portrait : .landscape,
+                                        view: view
+                                    )
+                                }
+                            }
                         }
+
                         if let message { errorCard(message) }
                         if views.isEmpty && resume.isEmpty && upNext.isEmpty && !loading {
                             emptyCard
                         }
                     }
-                    .padding(.bottom, 44)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, K.pagePadding)
+                    .padding(.top, 122)
+                    .padding(.bottom, 60)
                 }
+                .frame(maxWidth: .infinity)
                 .refreshable { await load() }
 
                 if loading && views.isEmpty {
@@ -71,14 +93,6 @@ struct LibraryView: View {
                         }
                     }
                 }
-            }
-            .overlay(alignment: .top) {
-                LinearGradient(
-                    colors: [K.background.opacity(0.88), .clear],
-                    startPoint: .top, endPoint: .bottom
-                )
-                .frame(height: 130)
-                .allowsHitTesting(false)
             }
             .overlay(alignment: .top) { topBar }
             .navigationDestination(item: $detailItem) { item in
@@ -105,11 +119,11 @@ struct LibraryView: View {
                 Text("KINETO")
                     .font(.headline.weight(.black))
                     .foregroundStyle(K.text)
-                    .kerning(2.2)
+                    .kerning(2.4)
                 Text("PRIVATE CINEMA")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(K.accent)
-                    .kerning(1.6)
+                    .kerning(1.8)
             }
             Spacer()
             IconButton(system: "magnifyingglass", label: "搜索") { searchPresented = true }
@@ -122,50 +136,40 @@ struct LibraryView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(K.text)
                     .frame(minWidth: 44, minHeight: 44)
-                    .background(K.surface.opacity(0.72), in: Circle())
-                    .overlay { Circle().stroke(K.hairline, lineWidth: 0.5) }
+                    .background(Circle().fill(.ultraThinMaterial))
+                    .overlay { Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7) }
             }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, K.pagePadding)
-        .padding(.top, 8)
+        .padding(.top, 10)
     }
 
-    // MARK: - Hero
-
-    private var fallbackHero: JFItem? {
-        views.compactMap { sectionItems[$0.id]?.first }.first
-    }
+    // MARK: - Immersive hero
 
     @ViewBuilder
-    private func heroSection(_ item: JFItem) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            Backdrop(url: heroImageURL(item), height: 510, topScrim: 0.68)
-
-            VStack(alignment: .leading, spacing: 14) {
-                Label("继续观看", systemImage: "play.circle.fill")
-                    .font(.caption.weight(.bold))
+    private var heroOverlay: some View {
+        if let heroItem {
+            VStack(alignment: .leading, spacing: 15) {
+                Label(((heroItem.userData?.playbackPositionTicks ?? 0) > 0) ? "继续观看" : "为你推荐",
+                      systemImage: "sparkles")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(K.accent)
 
-                Text(item.shortTitle)
-                    .font(.system(size: 34, weight: .bold, design: .default))
+                Text(heroItem.shortTitle)
+                    .font(.system(size: 36, weight: .heavy, design: .rounded))
                     .foregroundStyle(K.text)
                     .lineLimit(2)
+                    .shadow(color: .black.opacity(0.55), radius: 12, y: 4)
 
-                HStack(spacing: 10) {
-                    if let year = item.year { Text(year) }
-                    if let rating = item.communityRating, rating > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "star.fill")
-                            Text(String(format: "%.1f", rating))
-                        }
+                HStack(spacing: 9) {
+                    if let year = heroItem.year { pill(year) }
+                    if let rating = heroItem.communityRating, rating > 0 {
+                        pill("★ \(String(format: "%.1f", rating))")
                     }
-                    if let genre = item.genres?.first { Text(genre) }
+                    if let genre = heroItem.genres?.first { pill(genre) }
                 }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(K.textMuted)
 
-                if let overview = item.overview, !overview.isEmpty {
+                if let overview = heroItem.overview, !overview.isEmpty {
                     Text(overview)
                         .font(.footnote)
                         .foregroundStyle(K.textMuted)
@@ -173,91 +177,107 @@ struct LibraryView: View {
                 }
 
                 HStack(spacing: 12) {
-                    Button { open(item) } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "play.fill")
-                            Text(progressText(item))
-                        }
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(K.background)
-                        .padding(.horizontal, 20)
-                        .frame(minHeight: 46)
-                        .background(K.accent, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button { detailItem = item } label: {
+                    PrimaryAction(title: progressText(heroItem), compact: true) { open(heroItem) }
+                    Button { detailItem = heroItem } label: {
                         Text("详情")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(K.text)
                             .padding(.horizontal, 20)
-                            .frame(minHeight: 46)
-                            .background(K.surface.opacity(0.9), in: Capsule())
-                            .overlay { Capsule().stroke(K.hairline, lineWidth: 0.5) }
+                            .frame(minHeight: 44)
+                            .glassCapsule()
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.top, 4)
+
+                BackdropDots(count: backdropURLs.count, selection: heroSelection)
+                    .padding(.top, 8)
             }
-            .padding(.horizontal, K.pagePadding)
-            .padding(.bottom, 28)
+        } else {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("你的私人影库")
+                    .font(.system(size: 34, weight: .heavy, design: .rounded))
+                    .foregroundStyle(K.text)
+                Text(loading ? "正在读取服务器…" : "服务器上还没有可观看的内容。")
+                    .font(.footnote)
+                    .foregroundStyle(K.textMuted)
+            }
+            .frame(maxWidth: .infinity, minHeight: 280, alignment: .bottomLeading)
         }
+    }
+
+    private func pill(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(K.textMuted)
+            .padding(.horizontal, 11)
+            .frame(minHeight: 28)
+            .background(Capsule().fill(Color.white.opacity(0.10)))
+            .overlay { Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6) }
+    }
+
+    private var heroItem: JFItem? {
+        guard !heroItems.isEmpty else { return nil }
+        return heroItems[heroSelection % heroItems.count]
+    }
+
+    private var backdropURLs: [URL] {
+        var result: [URL] = []
+        var seen = Set<String>()
+        for item in heroItems {
+            guard let url = heroImageURL(item), seen.insert(url.absoluteString).inserted else { continue }
+            result.append(url)
+            if result.count >= 8 { break }
+        }
+        return result
     }
 
     private func heroImageURL(_ item: JFItem) -> URL? {
         guard let tag = item.backdropTag ?? item.artworkTag else { return nil }
         let type = item.backdropTag != nil ? "Backdrop" : "Primary"
-        return URL(string: client.imageURL(itemID: item.id, imageType: type, tag: tag, width: 1400))
+        return URL(string: client.imageURL(itemID: item.id, imageType: type, tag: tag, width: 1600))
     }
 
-    private var heroPlaceholder: some View {
-        ZStack {
-            LinearGradient(
-                colors: [K.violet.opacity(0.45), K.accent.opacity(0.2), K.background],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            )
-            VStack(spacing: 12) {
-                Image(systemName: "film.stack")
-                    .font(.system(size: 46, weight: .thin))
-                    .foregroundStyle(K.textFaint)
-                Text("你的私人影库")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(K.text)
-            }
-        }
-        .frame(height: 510)
+    // MARK: - Server library filter (merged into the home layout)
+
+    private var selectedView: JFLibraryView? {
+        guard let selectedViewID else { return nil }
+        return views.first { $0.id == selectedViewID }
     }
 
-    // MARK: - Server library chips
-
-    private var libraryChips: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("媒体库")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(K.textFaint)
-                .padding(.horizontal, K.pagePadding)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(views) { view in
-                        Button { collection = view } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: view.fallbackSymbol)
-                                Text(view.name)
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(K.text)
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: 44)
-                            .background(K.surface, in: Capsule())
-                            .overlay { Capsule().stroke(K.hairline, lineWidth: 0.5) }
-                        }
-                        .buttonStyle(.plain)
-                    }
+    private var libraryFilter: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                filterChip("全部", id: nil)
+                ForEach(views) { view in
+                    filterChip(view.name, id: view.id)
                 }
-                .padding(.horizontal, K.pagePadding)
             }
         }
+    }
+
+    private func filterChip(_ title: String, id: String?) -> some View {
+        let active = selectedViewID == id
+        return Button { selectedViewID = id } label: {
+            HStack(spacing: 6) {
+                if let id, let view = views.first(where: { $0.id == id }) {
+                    Image(systemName: view.fallbackSymbol)
+                        .font(.caption)
+                }
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(active ? K.background : K.textMuted)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 40)
+            .background(
+                Capsule().fill(active ? Color.white : Color.white.opacity(0.09))
+            )
+            .overlay {
+                Capsule().strokeBorder(Color.white.opacity(active ? 0 : 0.12), lineWidth: 0.6)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Carousels
@@ -273,78 +293,71 @@ struct LibraryView: View {
         view: JFLibraryView? = nil
     ) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let view {
-                SectionHeading(
-                    title: title,
-                    subtitle: subtitle,
-                    actionTitle: "全部"
-                ) { collection = view }
-            } else {
-                SectionHeading(title: title, subtitle: subtitle)
+            SectionHeading(
+                title: title,
+                subtitle: subtitle,
+                actionTitle: view == nil ? nil : "全部"
+            ) {
+                if let view { collection = view }
             }
+
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
                     ForEach(items) { item in
                         card(item, style: style)
                     }
                 }
-                .padding(.horizontal, K.pagePadding)
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: items.count)
     }
 
     @ViewBuilder
     private func card(_ item: JFItem, style: CardStyle) -> some View {
-        let width: CGFloat = style == .portrait ? 142 : 258
-        let height: CGFloat = style == .portrait ? 212 : 145
+        let width: CGFloat = style == .portrait ? 146 : 244
+        let height: CGFloat = style == .portrait ? 218 : 137
         let progress = Self.progressFraction(item)
 
         Button { open(item) } label: {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 10) {
                 ZStack(alignment: .bottomLeading) {
                     Artwork(url: cardURL(item))
                         .frame(width: width, height: height)
                         .clipped()
 
                     LinearGradient(
-                        colors: [.clear, K.background.opacity(style == .portrait ? 0.78 : 0.62)],
-                        startPoint: .center, endPoint: .bottom
+                        colors: [.clear, Color.black.opacity(0.72)],
+                        startPoint: .center,
+                        endPoint: .bottom
                     )
 
-                    if style == .portrait {
-                        VStack(alignment: .leading, spacing: 2) {
-                            if let rating = item.communityRating, rating > 0 {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "star.fill")
-                                    Text(String(format: "%.1f", rating))
-                                }
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(K.accent)
-                            }
-                            Text(item.name)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(K.text)
-                                .lineLimit(2)
+                    if let rating = item.communityRating, rating > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "star.fill")
+                            Text(String(format: "%.1f", rating))
                         }
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(K.text)
+                        .padding(.horizontal, 9)
+                        .frame(minHeight: 24)
+                        .glassCapsule()
                         .padding(10)
                     }
 
                     if progress > 0 {
                         ProgressLine(fraction: progress, height: 3)
-                            .padding(.horizontal, 8)
-                            .padding(.bottom, 8)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 9)
                     }
                 }
                 .frame(width: width, height: height)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(K.hairline, lineWidth: 0.5)
+                    RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
                 }
-                .shadow(color: .black.opacity(0.45), radius: 10, y: 5)
+                .shadow(color: .black.opacity(0.42), radius: 14, y: 7)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(item.shortTitle)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(K.text)
@@ -362,8 +375,8 @@ struct LibraryView: View {
     }
 
     private func cardURL(_ item: JFItem) -> URL? {
-        guard let tag = item.artworkTag else { return nil }
-        let type = item.backdropTag != nil && !item.isMovie ? "Backdrop" : "Primary"
+        guard let tag = item.artworkTag ?? item.backdropTag else { return nil }
+        let type = item.backdropTag != nil && tag == item.backdropTag && !item.isMovie ? "Backdrop" : "Primary"
         return URL(string: client.imageURL(itemID: item.id, imageType: type, tag: tag, width: 520))
     }
 
@@ -386,12 +399,11 @@ struct LibraryView: View {
                 .foregroundStyle(K.background)
                 .padding(.horizontal, 18)
                 .frame(minHeight: 44)
-                .background(K.accent, in: Capsule())
+                .background(Capsule().fill(Color.white))
         }
         .frame(maxWidth: .infinity)
         .padding(24)
-        .background(K.surface, in: RoundedRectangle(cornerRadius: K.radius, style: .continuous))
-        .padding(.horizontal, K.pagePadding)
+        .glassSurface(radius: K.radiusPanel)
     }
 
     private var emptyCard: some View {
@@ -408,6 +420,7 @@ struct LibraryView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(36)
+        .glassSurface(radius: K.radiusPanel)
     }
 
     // MARK: - Routing
@@ -483,6 +496,29 @@ struct LibraryView: View {
             }
             sectionItems = loaded
             views = serverViews
+
+            var candidates = resume + upNext
+            for view in serverViews {
+                if let items = loaded[view.id] {
+                    candidates.append(contentsOf: items.prefix(2))
+                }
+            }
+            var unique: [JFItem] = []
+            var seenIDs = Set<String>()
+            var seenURLs = Set<String>()
+            for item in candidates {
+                guard seenIDs.insert(item.id).inserted,
+                      let url = heroImageURL(item),
+                      seenURLs.insert(url.absoluteString).inserted
+                else { continue }
+                unique.append(item)
+                if unique.count >= 8 { break }
+            }
+            heroItems = unique
+            heroSelection = 0
+            if selectedViewID != nil && !serverViews.contains(where: { $0.id == selectedViewID }) {
+                selectedViewID = nil
+            }
         } catch {
             message = "\(error)"
         }
@@ -530,10 +566,10 @@ struct CollectionView: View {
                                         .aspectRatio(2 / 3, contentMode: .fill)
                                         .frame(minHeight: 174)
                                         .clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .clipShape(RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous))
                                         .overlay {
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .stroke(K.hairline, lineWidth: 0.5)
+                                            RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous)
+                                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
                                         }
                                     Text(item.name)
                                         .font(.caption.weight(.semibold))
@@ -611,7 +647,7 @@ struct SearchView: View {
                             HStack(spacing: 12) {
                                 Artwork(url: thumbnail(item))
                                     .frame(width: 42, height: 60)
-                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    .clipShape(RoundedRectangle(cornerRadius: K.radiusTiny, style: .continuous))
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(item.name)
                                         .font(.subheadline.weight(.semibold))

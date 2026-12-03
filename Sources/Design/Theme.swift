@@ -1,42 +1,25 @@
 import SwiftUI
-import UIKit
 
-/// Shared cinematic design language. Every screen uses the same palette,
-/// radii, spacing and type scale so the app reads as one product rather than
-/// a set of unrelated screens. Dark is intentional: this is a viewing app and
-/// the artwork is the brightest thing on screen.
+/// Shared cinematic design language. One dark canvas, one warm accent,
+/// one radii scale, and real materials for every floating surface.
 enum K {
     static let background = Color(hex: "07080C")
-    static let backgroundSoft = Color(hex: "10121A")
-    static let surface = Color(hex: "1A1D28")
-    static let surfaceRaised = Color(hex: "232735")
+    static let backgroundSoft = Color(hex: "12141C")
+    static let surface = Color(hex: "1C1F2A")
+    static let surfaceRaised = Color(hex: "282C3A")
     static let accent = Color(hex: "E9B65C")
-    static let accentDeep = Color(hex: "B97A2E")
-    static let violet = Color(hex: "6C5CE7")
+    static let accentSoft = Color(hex: "F5D79A")
     static let text = Color.white
-    static let textMuted = Color.white.opacity(0.62)
-    static let textFaint = Color.white.opacity(0.38)
-    static let hairline = Color.white.opacity(0.09)
+    static let textMuted = Color.white.opacity(0.66)
+    static let textFaint = Color.white.opacity(0.40)
+    static let hairline = Color.white.opacity(0.12)
 
-    static let radius: CGFloat = 18
-    static let smallRadius: CGFloat = 12
+    /// 4 / 8 / 12 / 20 / 32 — every corner in the app comes from this scale.
+    static let radiusTiny: CGFloat = 8
+    static let radiusSmall: CGFloat = 12
+    static let radiusCard: CGFloat = 20
+    static let radiusPanel: CGFloat = 28
     static let pagePadding: CGFloat = 20
-
-    static var heroGradient: LinearGradient {
-        LinearGradient(
-            colors: [background.opacity(0.05), background.opacity(0.65), background],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    static var brandGradient: LinearGradient {
-        LinearGradient(
-            colors: [accent, violet],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
 }
 
 extension Color {
@@ -51,58 +34,195 @@ extension Color {
     }
 }
 
-/// Full-bleed artwork with a scrim. Used by the home hero and every detail
-/// page so the same visual language carries through the whole app.
-struct Backdrop: View {
-    let url: URL?
-    var height: CGFloat = 430
-    var topScrim: CGFloat = 0.42
+// MARK: - Immersive background
+
+/// Full-bleed artwork layer shared by the home screen and every detail page.
+/// It cross-fades through server artwork instead of pinning one poster, and
+/// carries the same scrim everywhere so text never fights the image.
+struct CinematicBackdrop: View {
+    let urls: [URL]
+    @Binding var selection: Int
+    var topScrim: CGFloat = 0.48
+    var bottomScrim: CGFloat = 0.98
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Group {
-                if let url {
+        ZStack {
+            LinearGradient(
+                colors: [K.backgroundSoft, K.background],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+
+            if urls.isEmpty {
+                placeholder
+            } else {
+                ForEach(Array(urls.enumerated()), id: \.offset) { index, url in
                     AsyncImage(url: url) { phase in
                         switch phase {
                         case .success(let image):
-                            image.resizable().scaledToFill()
+                            image
+                                .resizable()
+                                .scaledToFill()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .ignoresSafeArea()
+                                .opacity(index == safeSelection ? 1 : 0)
                         default:
-                            fallback
+                            EmptyView()
                         }
                     }
-                } else {
-                    fallback
                 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 1.1), value: selection)
             }
-            .frame(height: height)
-            .clipped()
 
             LinearGradient(
-                colors: [K.background.opacity(topScrim), .clear, K.background.opacity(0.55), K.background],
+                colors: [
+                    K.background.opacity(topScrim),
+                    K.background.opacity(0.20),
+                    K.background.opacity(0.46),
+                    K.background.opacity(bottomScrim)
+                ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: height)
+            .ignoresSafeArea()
             .allowsHitTesting(false)
+
+            LinearGradient(
+                colors: [Color.black.opacity(0.40), Color.black.opacity(0.06)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        }
+        .task(id: urls.map(\.absoluteString).joined(separator: "|")) {
+            guard urls.count > 1, !reduceMotion else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(7))
+                guard !Task.isCancelled else { break }
+                withAnimation(.easeInOut(duration: 1.1)) {
+                    selection = (selection + 1) % urls.count
+                }
+            }
         }
     }
 
-    private var fallback: some View {
+    private var safeSelection: Int {
+        urls.isEmpty ? 0 : selection % urls.count
+    }
+
+    private var placeholder: some View {
         ZStack {
             LinearGradient(
-                colors: [K.violet.opacity(0.55), K.accent.opacity(0.28), K.background],
+                colors: [K.surfaceRaised.opacity(0.85), K.backgroundSoft, K.background],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             Image(systemName: "film.stack")
-                .font(.system(size: 54, weight: .thin))
+                .font(.system(size: 56, weight: .thin))
                 .foregroundStyle(K.textFaint)
         }
+        .ignoresSafeArea()
     }
 }
 
-/// Section heading used everywhere: title, optional server-provided subtitle,
-/// optional trailing action. Keeps vertical rhythm identical across screens.
+/// Small pager indicator drawn over the shared backdrop.
+struct BackdropDots: View {
+    let count: Int
+    let selection: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<max(0, count), id: \.self) { index in
+                Capsule()
+                    .fill(index == (count == 0 ? 0 : selection % count) ? K.accent : Color.white.opacity(0.28))
+                    .frame(width: index == (count == 0 ? 0 : selection % count) ? 18 : 6, height: 6)
+                    .animation(.easeInOut(duration: 0.25), value: selection)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Materials
+
+/// Real blurred material + hairline edge + soft shadow. Used by every card,
+/// capsule and panel so the app reads as one continuous liquid-glass surface.
+struct GlassSurface: ViewModifier {
+    var radius: CGFloat = K.radiusCard
+    var edge: CGFloat = 0.14
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(edge), lineWidth: 0.7)
+            }
+            .shadow(color: Color.black.opacity(0.28), radius: 16, y: 8)
+    }
+}
+
+struct GlassCapsule: ViewModifier {
+    var edge: CGFloat = 0.16
+
+    func body(content: Content) -> some View {
+        content
+            .background(Capsule().fill(.ultraThinMaterial))
+            .overlay { Capsule().strokeBorder(Color.white.opacity(edge), lineWidth: 0.7) }
+            .shadow(color: Color.black.opacity(0.22), radius: 10, y: 5)
+    }
+}
+
+extension View {
+    func glassSurface(radius: CGFloat = K.radiusCard, edge: CGFloat = 0.14) -> some View {
+        modifier(GlassSurface(radius: radius, edge: edge))
+    }
+
+    func glassCapsule(edge: CGFloat = 0.16) -> some View {
+        modifier(GlassCapsule(edge: edge))
+    }
+}
+
+/// White pill CTA — matches the reference player's calm primary action.
+struct PrimaryAction: View {
+    let title: String
+    var systemImage: String? = "play.fill"
+    var compact: Bool = false
+    var disabled: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: compact ? 14 : 16, weight: .bold))
+                }
+                Text(title)
+                    .font(compact ? .subheadline.weight(.bold) : .headline.weight(.bold))
+            }
+            .foregroundStyle(K.background)
+            .frame(maxWidth: compact ? nil : .infinity)
+            .frame(minHeight: compact ? 44 : 52)
+            .padding(.horizontal, compact ? 18 : 22)
+            .background(Capsule().fill(Color.white))
+            .shadow(color: Color.white.opacity(0.14), radius: 12, y: 4)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+    }
+}
+
+// MARK: - Small shared pieces
+
 struct SectionHeading: View {
     let title: String
     var subtitle: String?
@@ -136,11 +256,9 @@ struct SectionHeading: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, K.pagePadding)
     }
 }
 
-/// Thin progress line overlaid on artwork / beneath episode rows.
 struct ProgressLine: View {
     let fraction: Double
     var color: Color = K.accent
@@ -159,7 +277,7 @@ struct ProgressLine: View {
     }
 }
 
-/// Circular icon button with a consistent 44pt hit target.
+/// Circular icon button with a consistent 44pt hit target and glass material.
 struct IconButton: View {
     let system: String
     var size: CGFloat = 18
@@ -172,17 +290,15 @@ struct IconButton: View {
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(K.text)
                 .frame(minWidth: 44, minHeight: 44)
-                .background(K.surface.opacity(0.72), in: Circle())
-                .overlay {
-                    Circle().stroke(K.hairline, lineWidth: 0.5)
-                }
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay { Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7) }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 }
 
-/// Reusable artwork loader with the same fallback treatment everywhere.
+/// Reusable artwork loader with one placeholder treatment everywhere.
 struct Artwork: View {
     let url: URL?
     var contentMode: ContentMode = .fill
@@ -193,7 +309,11 @@ struct Artwork: View {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let image):
-                        image.resizable().scaledToFit(contentMode)
+                        if contentMode == .fill {
+                            image.resizable().scaledToFill()
+                        } else {
+                            image.resizable().scaledToFit()
+                        }
                     default:
                         placeholder
                     }
@@ -214,15 +334,6 @@ struct Artwork: View {
             Image(systemName: "film")
                 .font(.system(size: 26, weight: .thin))
                 .foregroundStyle(K.textFaint)
-        }
-    }
-}
-
-private extension Image {
-    func scaledToFit(_ mode: ContentMode) -> some View {
-        switch mode {
-        case .fill: return AnyView(self.resizable().scaledToFill())
-        case .fit: return AnyView(self.resizable().scaledToFit())
         }
     }
 }

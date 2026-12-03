@@ -37,7 +37,7 @@ struct ConnectView: View {
     private var backgroundGlow: some View {
         ZStack {
             LinearGradient(
-                colors: [K.violet.opacity(0.30), .clear, K.accent.opacity(0.16)],
+                colors: [K.accentSoft.opacity(0.22), .clear, K.accent.opacity(0.12)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -50,10 +50,10 @@ struct ConnectView: View {
     private var brand: some View {
         VStack(spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(K.brandGradient)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(K.accent)
                     .frame(width: 76, height: 76)
-                    .shadow(color: K.violet.opacity(0.45), radius: 24, y: 10)
+                    .shadow(color: K.accent.opacity(0.28), radius: 24, y: 10)
                 Image(systemName: "play.fill")
                     .font(.system(size: 30, weight: .bold))
                     .foregroundStyle(K.background)
@@ -108,19 +108,15 @@ struct ConnectView: View {
                 .foregroundStyle(K.background)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: 52)
-                .background(K.brandGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(Capsule().fill(Color.white))
                 .opacity(connecting ? 0.75 : 1)
             }
             .buttonStyle(.plain)
             .disabled(connecting || server.isEmpty || username.isEmpty || password.isEmpty)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: connecting)
         }
-        .padding(22)
-        .background(K.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(K.hairline, lineWidth: 0.5)
-        }
+        .padding(24)
+        .glassSurface(radius: K.radiusPanel)
     }
 
     private func errorBanner(_ text: String) -> some View {
@@ -201,10 +197,10 @@ private struct DarkField: View {
             .foregroundStyle(K.text)
             .padding(.horizontal, 14)
             .frame(minHeight: 48)
-            .background(K.backgroundSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .background(K.backgroundSoft, in: RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(K.hairline, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
             }
             .keyboardType(keyboard)
             .textInputAutocapitalization(.never)
