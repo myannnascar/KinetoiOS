@@ -258,29 +258,96 @@ struct ProgressLine: View {
     }
 }
 
+#if os(iOS)
+typealias PlatformImage = UIImage
+#else
+typealias PlatformImage = NSImage
+#endif
+
+private extension Image {
+    init(platform image: PlatformImage) {
+        #if os(iOS)
+        self.init(uiImage: image)
+        #else
+        self.init(nsImage: image)
+        #endif
+    }
+}
+
+/// Decoded-image cache.
+///
+/// `AsyncImage` only benefits from `URLCache`, which depends on the server's
+/// cache headers — so a page you just looked at could still paint an empty
+/// placeholder for a frame or two. Images are kept decoded in memory here, which
+/// is what makes going back and forth between a list and a detail page feel
+/// instant.
+final class ImageStore: @unchecked Sendable {
+    static let shared = ImageStore()
+
+    private let cache = NSCache<NSURL, PlatformImage>()
+
+    private init() {
+        cache.countLimit = 400
+        cache.totalCostLimit = 96 * 1024 * 1024
+    }
+
+    /// Synchronous hit, used on the first frame so a cached image never flashes
+    /// a placeholder.
+    func cached(_ url: URL?) -> PlatformImage? {
+        guard let url else { return nil }
+        return cache.object(forKey: url as NSURL)
+    }
+
+    func load(_ url: URL) async -> PlatformImage? {
+        let key = url as NSURL
+        if let hit = cache.object(forKey: key) { return hit }
+
+        var request = URLRequest(url: url)
+        request.cachePolicy = .returnCacheDataElseLoad
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let image = PlatformImage(data: data)
+        else { return nil }
+
+        cache.setObject(image, forKey: key, cost: data.count)
+        return image
+    }
+}
+
 /// Artwork loader with exactly one placeholder treatment.
 struct Artwork: View {
     let url: URL?
     var contentMode: ContentMode = .fill
+    /// A smaller variant of the same artwork (usually already cached because the
+    /// row asked for it), shown while the full-size one decodes.
+    var preview: URL? = nil
+
+    @State private var image: PlatformImage?
+    @State private var previewImage: PlatformImage?
 
     var body: some View {
         Group {
-            if let url {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        if contentMode == .fill {
-                            image.resizable().scaledToFill()
-                        } else {
-                            image.resizable().scaledToFit()
-                        }
-                    default:
-                        placeholder
-                    }
-                }
+            if let shown = image ?? previewImage {
+                Image(platform: shown)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode == .fill ? .fill : .fit)
             } else {
                 placeholder
             }
+        }
+        .onAppear {
+            // Cached images paint on the very first frame.
+            if image == nil { image = ImageStore.shared.cached(url) }
+            if previewImage == nil { previewImage = ImageStore.shared.cached(preview) }
+        }
+        .task(id: url) {
+            if image == nil { image = ImageStore.shared.cached(url) }
+            guard image == nil, let url else { return }
+            image = await ImageStore.shared.load(url)
+        }
+        .task(id: preview) {
+            if previewImage == nil { previewImage = ImageStore.shared.cached(preview) }
+            guard previewImage == nil, let preview else { return }
+            previewImage = await ImageStore.shared.load(preview)
         }
     }
 

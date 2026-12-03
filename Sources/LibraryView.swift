@@ -34,7 +34,14 @@ struct LibraryView: View {
             .toolbar(.hidden, for: .navigationBar)
             #endif
             .navigationDestination(item: $detailItem) { item in
-                DetailView(item: item, client: client)
+                // The resume point the home screen already knows travels with
+                // the tap, so the detail page's primary action is right on its
+                // first frame instead of after a request.
+                DetailView(
+                    item: item,
+                    client: client,
+                    resumeHint: model.resume.first { $0.seriesId == item.id }
+                )
             }
             .navigationDestination(item: $collection) { view in
                 CollectionView(view: view, client: client)

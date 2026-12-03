@@ -693,17 +693,22 @@ struct PlayerView: View {
                 }
             )
             .simultaneousGesture(verticalDrag(size: size))
-            .onLongPressGesture(minimumDuration: 0.4, maximumDistance: 24) {
-                // Boost is driven by the pressing state, not by the long-press
-                // completion, so releasing restores the previous rate instantly.
+            // `perform` runs when the long press *completes* (finger held for
+            // minimumDuration); `onPressingChanged` fires on touch-down, so it
+            // must only ever be used to end the boost, never to start it. Using
+            // the pressing callback to begin is what made a light tap jump to 3x.
+            .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 30) {
+                beginBoost()
             } onPressingChanged: { pressing in
-                pressing ? beginBoost() : endBoost()
+                if !pressing { endBoost() }
             }
     }
 
     /// One tap toggles the chrome, two taps seek ±10s on the tapped side.
     private func handleTap(at location: CGPoint, size: CGSize) {
-        guard !tapIsFromBoostRelease() else { return }
+        // A long press that completed also ends as a "tap" on release; ignore
+        // both the release window and the boost itself.
+        guard boostBase == nil, !tapIsFromBoostRelease() else { return }
         let now = Date()
         if let last = lastTapAt, now.timeIntervalSince(last) < 0.32, abs(lastTapX - location.x) < 70 {
             pendingTap?.cancel()

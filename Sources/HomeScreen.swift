@@ -130,12 +130,6 @@ struct HomeScreenView: View {
             .padding(.bottom, 26)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: heroIndex)
 
-            if model.heroes.count > 1 {
-                DotPager(count: model.heroes.count, index: heroIndex)
-                    .padding(.trailing, K.pagePadding)
-                    .padding(.bottom, 34)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-            }
         }
         .frame(width: width, height: height)
         .clipped()
@@ -145,7 +139,7 @@ struct HomeScreenView: View {
         ZStack {
             K.backgroundSoft
             ForEach(Array(model.heroes.enumerated()), id: \.element.id) { index, hero in
-                Artwork(url: heroBackdrop(hero), contentMode: .fill)
+                Artwork(url: heroBackdrop(hero), contentMode: .fill, preview: heroBackdropPreview(hero))
                     .frame(width: width, height: height)
                     .clipped()
                     .opacity(index == heroIndex % max(1, model.heroes.count) ? 1 : 0)
@@ -198,6 +192,15 @@ struct HomeScreenView: View {
                 SecondaryAction(title: "详情", systemImage: "info.circle") { onOpen(item) }
             }
             .padding(.top, 2)
+
+            // Its own row, centred near the bottom (HIG `page-controls.md`:
+            // "Center a page control at the bottom of the view or window"). As a
+            // bottom-trailing overlay it sat on top of the 详情 button.
+            if model.heroes.count > 1 {
+                DotPager(count: model.heroes.count, index: heroIndex)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 12)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -383,6 +386,13 @@ struct HomeScreenView: View {
     private func heroBackdrop(_ hero: HeroItem) -> URL? {
         if hero.item.backdropTag != nil { return imageURL(hero.item, .backdrop, 1920) }
         return imageURL(hero.item, .primary, 1200)
+    }
+
+    /// The same artwork at the width the rails asked for, i.e. usually already
+    /// decoded by the time the hero needs it.
+    private func heroBackdropPreview(_ hero: HeroItem) -> URL? {
+        guard hero.item.backdropTag != nil else { return nil }
+        return imageURL(hero.item, .backdrop, 720)
     }
 
     private func eyebrow(for hero: HeroItem) -> String {

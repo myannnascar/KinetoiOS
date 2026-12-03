@@ -2,6 +2,12 @@ import SwiftUI
 
 /// Detail entry point: loads the server's detail, seasons and episodes, then
 /// hands a plain `DetailModel` to `DetailScreenView`.
+///
+/// The screen paints immediately from the item the caller already had (the rail
+/// or grid item carries name, year, rating, genres, overview, artwork and
+/// progress), and everything else is filled in underneath. Requests that do not
+/// depend on each other run at the same time, so opening a title costs one round
+/// trip instead of four.
 struct DetailView: View {
     let item: JFItem
     let client: JFClient
@@ -11,10 +17,16 @@ struct DetailView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    init(item: JFItem, client: JFClient) {
+    /// `resumeHint` is the in-progress episode the caller already knows about
+    /// (the home screen's 继续观看 list), so the primary action is correct on the
+    /// first frame instead of after a request.
+    init(item: JFItem, client: JFClient, resumeHint: JFItem? = nil) {
         self.item = item
         self.client = client
-        _model = State(initialValue: DetailModel(item: item))
+        var initial = DetailModel(item: item)
+        initial.resume = resumeHint
+        initial.loading = false
+        _model = State(initialValue: initial)
     }
 
     var body: some View {
@@ -23,8 +35,6 @@ struct DetailView: View {
             imageURL: artwork,
             onBack: { dismiss() },
             onPlay: { episode in
-                // Start the two metadata requests now: by the time the player has
-                // presented, they are usually already answered.
                 PlaybackPreflight.shared.prefetch(episode, client: client)
                 playing = episode
             },
@@ -60,30 +70,48 @@ struct DetailView: View {
     // MARK: - Data
 
     private func load() async {
-        model.loading = true
         model.error = nil
+
+        guard item.isSeries else {
+            // A movie needs nothing beyond its own detail record.
+            model.item = (try? await client.itemDetail(id: item.id)) ?? item
+            return
+        }
+
+        model.loading = true
         defer { model.loading = false }
 
-        do {
-            let full = try await client.itemDetail(id: item.id)
-            model.item = full
-            guard full.isSeries else { return }
+        // Three independent requests in one wave: detail, season list and the
+        // resume list. Previously they were awaited one after another, and the
+        // episode list was a fourth.
+        async let detailResult = client.itemDetail(id: item.id)
+        async let seasonsResult = client.seasons(seriesID: item.id)
+        async let resumeResult = client.resume(limit: 30)
 
-            let serverSeasons = (try? await client.seasons(seriesID: full.id)) ?? []
-            model.seasons = serverSeasons
+        let full = (try? await detailResult) ?? item
+        model.item = full
 
-            let initial = serverSeasons.first { $0.indexNumber == 1 } ?? serverSeasons.first
-            model.selectedSeasonID = initial?.id
-            if let initial {
-                model.episodes = (try? await client.episodes(seriesID: full.id, seasonID: initial.id)) ?? []
+        let seasons = (try? await seasonsResult) ?? []
+        model.seasons = seasons
+
+        let resumable = (try? await resumeResult)?.items ?? []
+        if model.resume == nil {
+            model.resume = resumable.first { $0.seriesId == full.id || $0.id == full.id }
+        }
+
+        // Open the season that holds the resume point; otherwise the first one.
+        let season = seasons.first { $0.id == model.resume?.seasonId }
+            ?? seasons.first { $0.indexNumber == 1 }
+            ?? seasons.first
+        model.selectedSeasonID = season?.id
+
+        if let season {
+            model.episodes = (try? await client.episodes(seriesID: full.id, seasonID: season.id)) ?? []
+            // The episode list carries per-episode progress, so the resume point
+            // is available even when the resume list did not mention this series.
+            if model.resume == nil {
+                model.resume = model.episodes.first { ($0.userData?.playbackPositionTicks ?? 0) > 0 }
             }
-
-            let resumable = (try? await client.resume(limit: 80))?.items ?? []
-            model.resume = resumable.first {
-                $0.seriesName?.caseInsensitiveCompare(full.name) == .orderedSame || $0.id == full.id
-            }
-        } catch {
-            model.error = "读取详情失败：\(error)"
         }
     }
 

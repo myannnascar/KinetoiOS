@@ -97,7 +97,7 @@ struct JFClient: Sendable {
     /// to the Jellyfin item types so a "movies" view yields movies, "tvshows"
     /// yields series, etc. — all decided by the server's own classification.
     func items(parentID: String?, start: Int, limit: Int, includeTypes: String? = nil) async throws -> JFItemsResponse {
-        var path = "/Items?recursive=true&startIndex=\(start)&limit=\(limit)&sortBy=SortName&sortOrder=Ascending&fields=\(Self.detailFields)"
+        var path = "/Items?recursive=true&startIndex=\(start)&limit=\(limit)&sortBy=SortName&sortOrder=Ascending&fields=\(Self.cardFields)"
         if let parentID { path += "&parentId=\(parentID)" }
         if let includeTypes { path += "&includeItemTypes=\(includeTypes)" }
         return try await get(path)
@@ -107,19 +107,23 @@ struct JFClient: Sendable {
     /// wide backdrop (official `images.md`: a background layer is a wide, opaque
     /// backdrop), so this asks only for Series/Movie — never an Episode still.
     func featured(parentID: String, includeTypes: String?, limit: Int) async throws -> [JFItem] {
-        var path = "/Items?recursive=true&startIndex=0&limit=\(limit)&sortBy=DateCreated&sortOrder=Descending&fields=\(Self.detailFields)&parentId=\(parentID)"
+        var path = "/Items?recursive=true&startIndex=0&limit=\(limit)&sortBy=DateCreated&sortOrder=Descending&fields=\(Self.cardFields)&parentId=\(parentID)"
         if let includeTypes { path += "&includeItemTypes=\(includeTypes)" }
         let response: JFItemsResponse = try await get(path)
         return response.items
     }
 
-    func resume(limit: Int) async throws -> JFItemsResponse {
-        try await get("/UserItems/Resume?limit=\(limit)&fields=\(Self.detailFields)&mediaTypes=Video")
+    /// Resume list. Uses the row-sized field set: with `detailFields` this single
+    /// request carried cast and studio data for every in-progress title, which is
+    /// the heaviest call the app made.
+    func resume(limit: Int, fields: String? = nil) async throws -> JFItemsResponse {
+        let requested = fields ?? Self.episodeFields
+        return try await get("/UserItems/Resume?limit=\(limit)&fields=\(requested)&mediaTypes=Video")
     }
 
     /// Official route (TvShowsController.cs): GET /Shows/NextUp — not UpNext.
     func upNext(limit: Int) async throws -> JFItemsResponse {
-        try await get("/Shows/NextUp?limit=\(limit)&fields=\(Self.detailFields)")
+        try await get("/Shows/NextUp?limit=\(limit)&fields=\(Self.cardFields)")
     }
 
     /// Server-authored season list for a series. Every label shown in the UI
@@ -138,7 +142,16 @@ struct JFClient: Sendable {
     /// player's previous/next lookup.
     private static let episodeFields = [
         "Overview", "RunTimeTicks", "IndexNumber", "ParentIndexNumber",
-        "UserData", "PrimaryImageAspectRatio"
+        "UserData", "PrimaryImageAspectRatio", "SeriesPrimaryImageTag"
+    ].joined(separator: ",")
+
+    /// Fields a poster card or rail item reads. Asking for People, Studios and
+    /// MediaStreams here meant every library row downloaded cast lists it never
+    /// displays — on a cold start that is the bulk of the payload.
+    private static let cardFields = [
+        "Overview", "CommunityRating", "OfficialRating", "Genres",
+        "ProductionYear", "EpisodeCount", "RunTimeTicks", "UserData",
+        "PrimaryImageAspectRatio", "SeriesPrimaryImageTag"
     ].joined(separator: ",")
 
     /// Episodes of one server-defined season. `seasonId` is an official query
@@ -152,7 +165,7 @@ struct JFClient: Sendable {
 
     func search(term: String, limit: Int = 40) async throws -> JFItemsResponse {
         let escaped = term.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? term
-        return try await get("/Search/Hints?searchTerm=\(escaped)&limit=\(limit)&mediaTypes=Video&fields=\(Self.detailFields)")
+        return try await get("/Search/Hints?searchTerm=\(escaped)&limit=\(limit)&mediaTypes=Video&fields=\(Self.cardFields)")
     }
 
     /// Server-authoritative resume point lives in `Item.UserData.PlaybackPositionTicks`

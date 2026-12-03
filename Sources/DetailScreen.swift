@@ -89,7 +89,7 @@ struct DetailScreenView: View {
         ZStack(alignment: .bottomLeading) {
             ZStack {
                 K.backgroundSoft
-                Artwork(url: backdropURL, contentMode: .fill)
+                Artwork(url: backdropURL, contentMode: .fill, preview: backdropPreviewURL)
                     .frame(width: width, height: height)
                     .clipped()
             }
@@ -170,7 +170,11 @@ struct DetailScreenView: View {
                         onPlay(target)
                     }
                 } else {
-                    PrimaryAction(title: "暂无可播放内容", systemImage: nil, disabled: true) {}
+                    PrimaryAction(
+                        title: model.loading ? "正在读取…" : "暂无可播放内容",
+                        systemImage: nil,
+                        disabled: true
+                    ) {}
                 }
             }
             .padding(.top, 4)
@@ -406,6 +410,13 @@ struct DetailScreenView: View {
         if item.backdropTag != nil { return imageURL(item, .backdrop, 1400) }
         if item.artworkTag != nil { return imageURL(item, .primary, 900) }
         return nil
+    }
+
+    /// Rail-sized copy of the same backdrop: it is in the image cache already, so
+    /// the hero paints instead of holding a placeholder while the sharp one loads.
+    private var backdropPreviewURL: URL? {
+        guard model.item.backdropTag != nil else { return nil }
+        return imageURL(model.item, .backdrop, 720)
     }
 
     private func stillURL(_ episode: JFItem) -> URL? {
