@@ -296,7 +296,7 @@ struct PosterGridSection: View {
     var onShowAll: (() -> Void)?
     let onTap: (JFItem) -> Void
 
-    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 10, alignment: .top)]
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 8, alignment: .top)]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
