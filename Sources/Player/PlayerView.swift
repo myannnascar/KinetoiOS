@@ -28,6 +28,31 @@ struct PlayerView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { toggleControls() }
 
+            if !controller.ready && controller.errorMessage == nil {
+                VStack(spacing: 12) {
+                    ProgressView().tint(.white)
+                    Text("正在载入影片…")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .background(Capsule().fill(.ultraThinMaterial))
+                .overlay { Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7) }
+                .allowsHitTesting(false)
+            }
+
+            if let message = controller.errorMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.red.opacity(0.78)))
+                    .padding(.top, 54)
+                    .allowsHitTesting(false)
+            }
+
             if !controller.subtitleText.isEmpty {
                 VStack {
                     Spacer(minLength: 0)
@@ -70,7 +95,6 @@ struct PlayerView: View {
             OrientationController.unlock()
             controller.stop()
         }
-        .onAppear { OrientationController.lock(.landscapeRight) }
     }
 
     // MARK: - Chrome

@@ -60,15 +60,21 @@ struct DetailView: View {
             .frame(maxWidth: .infinity)
 
             if loading {
-                ZStack {
-                    K.background.opacity(0.82).ignoresSafeArea()
-                    VStack(spacing: 12) {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 10) {
                         ProgressView().tint(K.accent)
                         Text("正在读取影片信息…")
                             .font(.footnote)
                             .foregroundStyle(K.textMuted)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .glassCapsule()
+                    .padding(.bottom, 28)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
             }
         }
         .overlay(alignment: .topLeading) { backButton }
@@ -167,7 +173,9 @@ struct DetailView: View {
                     metaPill("\(count) 集")
                 }
             }
+            .frame(maxWidth: .infinity)
         }
+        .frame(maxWidth: .infinity)
     }
 
     private func metaPill(_ label: Text) -> some View {
@@ -250,6 +258,7 @@ struct DetailView: View {
                     .padding(.horizontal, K.pagePadding)
                     .padding(.vertical, 4)
                 }
+                .frame(maxWidth: .infinity)
             }
         }
     }
@@ -295,7 +304,9 @@ struct DetailView: View {
                 }
             }
             .padding(.horizontal, K.pagePadding)
+            .frame(maxWidth: .infinity)
         }
+        .frame(maxWidth: .infinity)
     }
 
     private var selectedSeasonName: String {
@@ -397,8 +408,10 @@ struct DetailView: View {
                     }
                 }
                 .padding(.horizontal, K.pagePadding)
+                .frame(maxWidth: .infinity)
             }
-            }
+            .frame(maxWidth: .infinity)
+        }
     }
 
     private func errorBanner(_ text: String) -> some View {

@@ -98,6 +98,7 @@ struct CinematicBackdrop: View {
             .ignoresSafeArea()
             .allowsHitTesting(false)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: urls.map(\.absoluteString).joined(separator: "|")) {
             guard urls.count > 1, !reduceMotion else { return }
             while !Task.isCancelled {

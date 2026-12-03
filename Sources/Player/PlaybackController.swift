@@ -9,6 +9,7 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published private(set) var errorMessage: String?
     @Published private(set) var statusText: String = "idle"
+    @Published private(set) var ready = false
     @Published private(set) var isPaused = false
     @Published private(set) var isMuted = false
     @Published private(set) var volume: Double = 100
@@ -221,6 +222,7 @@ final class PlaybackController: ObservableObject {
                     errorMessage = error.message
                 }
                 statusText = text
+                ready = player.isPlaybackReady
                 isPaused = player.isPaused
                 subtitleTracks = player.subtitleTracks
                 audioTracks = player.audioTracks

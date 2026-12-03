@@ -253,7 +253,9 @@ struct LibraryView: View {
                     filterChip(view.name, id: view.id)
                 }
             }
+            .frame(maxWidth: .infinity)
         }
+        .frame(maxWidth: .infinity)
     }
 
     private func filterChip(_ title: String, id: String?) -> some View {
@@ -308,6 +310,7 @@ struct LibraryView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity)
         }
     }
 
