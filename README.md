@@ -29,7 +29,7 @@ Since this app installs on iOS 27 devices but the development Mac may be Intel
 (Xcode 27 requires Apple silicon), the release build is produced by CI as an
 unsigned IPA and sideloaded with a free Apple ID:
 
-1. Push to `main`/`master` (or dispatch the `iOS build (unsigned IPA for sideload)` workflow).
+1. Push to `main` (or dispatch the `iOS build (unsigned IPA for sideload)` workflow).
 2. Download the `kinetoios-unsigned-ipa` artifact.
 3. Open the IPA in Sideloadly, sign with a free Apple ID, and install on the device.
    Free accounts re-sign every 7 days; Sideloadly's refresh daemon handles this.
