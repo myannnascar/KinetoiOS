@@ -110,7 +110,9 @@ struct LibraryView: View {
                         return HomeSection(
                             id: view.id,
                             title: view.name,
-                            subtitle: LibraryMapping.typeLabel(view.collectionType),
+                            // The server name already says what the library is;
+                            // repeating the type next to it reads as a duplicate.
+                            subtitle: nil,
                             totalCount: response.totalRecordCount ?? response.items.count,
                             items: response.items,
                             view: view

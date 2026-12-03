@@ -55,7 +55,9 @@ enum K {
     static let radiusCard: CGFloat = 16
     static let radiusPanel: CGFloat = 24
 
-    static let pagePadding: CGFloat = 24
+    /// Content margin. Media apps run narrower than a reading app: 16pt lets a
+    /// 3-column poster grid use the width instead of framing it in black.
+    static let pagePadding: CGFloat = 16
     static let railSpacing: CGFloat = 12
 }
 

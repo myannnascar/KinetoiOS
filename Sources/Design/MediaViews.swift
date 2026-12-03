@@ -188,9 +188,15 @@ struct PosterTile: View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .topTrailing) {
-                    Artwork(url: url)
-                        .aspectRatio(2 / 3, contentMode: .fill)
-                        .frame(maxWidth: .infinity)
+                    // A fixed 2:3 box, with the artwork filling it: the cell width
+                    // always comes from the grid, so tiles can never outgrow their
+                    // column and overlap the title underneath.
+                    Color.clear
+                        .aspectRatio(2 / 3, contentMode: .fit)
+                        .overlay {
+                            Artwork(url: url, contentMode: .fill)
+                        }
+                        .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: K.radiusTiny, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: K.radiusTiny, style: .continuous)
