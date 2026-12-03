@@ -25,7 +25,7 @@ final class PlayerHostingController: UIHostingController<AnyView> {
     /// is dismissed; otherwise the underlying page flashes in landscape.
     var onRequestClose: (() -> Void)?
 
-    init(rootView: AnyView) {
+    override init(rootView: AnyView) {
         super.init(rootView: rootView)
         modalPresentationStyle = .fullScreen
     }
