@@ -231,18 +231,6 @@ struct JFClient: Sendable {
         try await postEmpty("/Sessions/Playing/Stopped", payload: body)
     }
 
-    // MARK: - Server statistics (Jellyfin OpenAPI, verified 2026-12-04)
-    // `/Items/Counts` → ItemCounts (movie/series/episode/… counts)
-    // `/System/Info` → SystemInfo (server name, version, OS, architecture)
-
-    func itemCounts() async throws -> JFItemCounts {
-        try await get("/Items/Counts")
-    }
-
-    func systemInfo() async throws -> JFSystemInfo {
-        try await get("/System/Info")
-    }
-
     func imageURL(itemID: String, imageType: String, tag: String, width: Int) -> String {
         var url = "\(base)/Items/\(itemID)/Images/\(imageType)?maxWidth=\(width)&quality=90&tag=\(tag)"
         if let token { url += "&api_key=\(token)" }

@@ -46,6 +46,8 @@ struct JFMediaStream: Codable, Sendable {
     let height: Int?
     let bitRate: Int?
     let frameRate: Double?
+    let channels: Int?
+    let sampleRate: Int?
 
     enum CodingKeys: String, CodingKey {
         case index = "Index"
@@ -59,6 +61,8 @@ struct JFMediaStream: Codable, Sendable {
         case height = "Height"
         case bitRate = "BitRate"
         case frameRate = "FrameRate"
+        case channels = "Channels"
+        case sampleRate = "SampleRate"
     }
 
     var isVideo: Bool { type == "Video" }
@@ -230,10 +234,17 @@ extension JFItem: Hashable {
 struct JFUserData: Codable, Sendable {
     let playbackPositionTicks: Int64?
     let played: Bool?
+    /// Jellyfin `UserItemDataDto` official fields (current-item stats).
+    let playCount: Int?
+    let isFavorite: Bool?
+    let lastPlayedDate: String?
 
     enum CodingKeys: String, CodingKey {
         case playbackPositionTicks = "PlaybackPositionTicks"
         case played = "Played"
+        case playCount = "PlayCount"
+        case isFavorite = "IsFavorite"
+        case lastPlayedDate = "LastPlayedDate"
     }
 }
 
@@ -323,44 +334,3 @@ extension JFLibraryView: Hashable {
     static func == (lhs: JFLibraryView, rhs: JFLibraryView) -> Bool { lhs.id == rhs.id }
 }
 
-// MARK: - Server statistics
-
-/// GET /Items/Counts — Jellyfin OpenAPI `ItemCounts`.
-struct JFItemCounts: Codable, Sendable {
-    let movieCount: Int?
-    let seriesCount: Int?
-    let episodeCount: Int?
-    let artistCount: Int?
-    let songCount: Int?
-    let albumCount: Int?
-    let boxSetCount: Int?
-    let itemCount: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case movieCount = "MovieCount"
-        case seriesCount = "SeriesCount"
-        case episodeCount = "EpisodeCount"
-        case artistCount = "ArtistCount"
-        case songCount = "SongCount"
-        case albumCount = "AlbumCount"
-        case boxSetCount = "BoxSetCount"
-        case itemCount = "ItemCount"
-    }
-}
-
-/// GET /System/Info — Jellyfin OpenAPI `SystemInfo` (subset the app displays).
-struct JFSystemInfo: Codable, Sendable {
-    let serverName: String?
-    let version: String?
-    let productName: String?
-    let operatingSystem: String?
-    let systemArchitecture: String?
-
-    enum CodingKeys: String, CodingKey {
-        case serverName = "ServerName"
-        case version = "Version"
-        case productName = "ProductName"
-        case operatingSystem = "OperatingSystem"
-        case systemArchitecture = "SystemArchitecture"
-    }
-}

@@ -3,20 +3,44 @@ import UIKit
 
 #if os(iOS)
 
-/// Hosts `PlayerView` as a full-screen modal that presents itself in landscape.
+/// App-level orientation gate.
 ///
-/// Apple's `UIViewController.preferredInterfaceOrientationForPresentation`
-/// docs: "The system calls this method when presenting the view controller
-/// full screen… your view controller's view is shown in the preferred
-/// orientation." Overriding it makes UIKit rotate to landscape as part of the
-/// presentation.
+/// UIKit intersects a view controller's `supportedInterfaceOrientations` with
+/// the app-level mask returned by `application(_:supportedInterfaceOrientations-
+/// For:)`. The player is a full-screen modal: while it is on screen we allow
+/// all orientations so `preferredInterfaceOrientationForPresentation` can
+/// rotate the scene to landscape **as part of the present animation** (Apple's
+/// documented mechanism for a smooth 90° rotation). Once the player leaves we
+/// return portrait-only, so dismissing rotates the underlying page back in the
+/// *same* coordinated animation instead of briefly flashing it in landscape.
+@MainActor
+enum OrientationGate {
+    static var playerActive = false
+}
+
+@MainActor
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        OrientationGate.playerActive
+            ? UIInterfaceOrientationMask.portrait.union(.landscapeLeft).union(.landscapeRight)
+            : .portrait
+    }
+}
+
+/// Hosts `PlayerView` as a full-screen modal presented through UIKit.
 ///
-/// The presentation keeps `.fullScreen` (so the system still consults
-/// `preferredInterfaceOrientationForPresentation` for the landscape rotation)
-/// but supplies a custom horizontal animator through
-/// `UIViewControllerTransitioningDelegate`. UIKit uses the delegate's animator
-/// for a full-screen presentation too — this gives a rightward slide without
-/// losing the orientation behaviour.
+/// There is deliberately **no** custom `UIViewControllerTransitioningDelegate`.
+/// HIG `motion.md` asks for brief, precise motion that matches the action; the
+/// system's full-screen presentation combined with
+/// `preferredInterfaceOrientationForPresentation = .landscapeRight` produces
+/// the native 90° rotation the user expects (the whole picture turns), while a
+/// custom push animator only slides the view sideways. `.crossDissolve` keeps
+/// the present from adding a conflicting vertical slide, so the rotation is
+/// the one clear motion. On dismissal UIKit runs one coordinated animation:
+/// the modal fades out and the scene returns to the presenting page's portrait.
 @MainActor
 final class PlayerHostingController: UIHostingController<AnyView> {
     var playerOrientation: UIInterfaceOrientationMask = .landscapeRight
@@ -28,7 +52,8 @@ final class PlayerHostingController: UIHostingController<AnyView> {
     override init(rootView: AnyView) {
         super.init(rootView: rootView)
         modalPresentationStyle = .fullScreen
-        transitioningDelegate = PlayerTransitionDelegate.shared
+        // No vertical cover slide: let the orientation rotation be the motion.
+        modalTransitionStyle = .crossDissolve
     }
 
     required dynamic init?(coder aDecoder: NSCoder) {
@@ -39,90 +64,15 @@ final class PlayerHostingController: UIHostingController<AnyView> {
         playerOrientation
     }
 
+    /// UIKit applies this during a full-screen presentation, rotating the
+    /// whole scene into landscape as part of the present animation.
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
         playerOrientation == .portrait ? .portrait : .landscapeRight
     }
 }
 
-/// Slides the player in from the trailing (right) edge and back out again.
-///
-/// HIG motion.md: "brief and precise" motion tied to the action. A horizontal
-/// push matches the user's request and keeps the transition deterministic —
-/// no reliance on the system full-screen vertical cover animation.
-final class PlayerPushAnimator: NSObject, UIViewControllerAnimatedTransitioning {
-    let presenting: Bool
-    init(presenting: Bool) { self.presenting = presenting }
-
-    func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        0.42
-    }
-
-    func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
-        let container = transitionContext.containerView
-        guard
-            let toVC = transitionContext.viewController(forKey: .to),
-            let fromVC = transitionContext.viewController(forKey: .from)
-        else {
-            transitionContext.completeTransition(false)
-            return
-        }
-
-        let duration = transitionDuration(using: transitionContext)
-        if presenting {
-            toVC.view.frame = container.bounds
-            toVC.view.transform = CGAffineTransform(translationX: container.bounds.width, y: 0)
-            container.addSubview(toVC.view)
-            UIView.animate(
-                withDuration: duration,
-                delay: 0,
-                usingSpringWithDamping: 0.92,
-                initialSpringVelocity: 0.1,
-                options: [.curveEaseInOut, .allowAnimatedContent]
-            ) {
-                toVC.view.transform = .identity
-            } completion: { finished in
-                transitionContext.completeTransition(finished)
-            }
-        } else {
-            container.addSubview(fromVC.view)
-            UIView.animate(
-                withDuration: duration,
-                delay: 0,
-                usingSpringWithDamping: 0.95,
-                initialSpringVelocity: 0.1,
-                options: [.curveEaseInOut, .allowAnimatedContent]
-            ) {
-                fromVC.view.transform = CGAffineTransform(translationX: container.bounds.width, y: 0)
-            } completion: { finished in
-                fromVC.view.removeFromSuperview()
-                transitionContext.completeTransition(finished)
-            }
-        }
-    }
-}
-
-/// Vends the horizontal push animators for presentation and dismissal.
-@MainActor
-final class PlayerTransitionDelegate: NSObject, UIViewControllerTransitioningDelegate {
-    static let shared = PlayerTransitionDelegate()
-
-    func animationController(
-        forPresented presented: UIViewController,
-        presenting: UIViewController,
-        source: UIViewController
-    ) -> (any UIViewControllerAnimatedTransitioning)? {
-        PlayerPushAnimator(presenting: true)
-    }
-
-    func animationController(
-        forDismissed dismissed: UIViewController
-    ) -> (any UIViewControllerAnimatedTransitioning)? {
-        PlayerPushAnimator(presenting: false)
-    }
-}
-
-/// Presents `PlayerView` through `PlayerHostingController` so UIKit owns the
-/// orientation and the custom horizontal transition.
+/// Presents `PlayerView` through `PlayerHostingController` so UIKit owns both
+/// the orientation rotation and the coordinated present/dismiss animations.
 struct PlayerPresenter: UIViewControllerRepresentable {
     @Binding var item: JFItem?
     let client: JFClient
@@ -137,11 +87,15 @@ struct PlayerPresenter: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
         context.coordinator.onRequestClose = onRequestClose
         if let item, uiViewController.presentedViewController == nil {
+            // Open the app-level gate *before* presenting so the preferred
+            // landscape orientation is not intersected down to portrait.
+            OrientationGate.playerActive = true
             let controller = PlayerHostingController(
                 rootView: AnyView(
                     PlayerView(item: item, client: client) { context.coordinator.requestClose() }
                 )
             )
+            controller.onRequestClose = onRequestClose
             controller.presentationController?.delegate = context.coordinator
             context.coordinator.presented = controller
             uiViewController.present(controller, animated: true)
@@ -161,14 +115,22 @@ struct PlayerPresenter: UIViewControllerRepresentable {
             self.onRequestClose = onRequestClose
         }
 
-        /// Called by the player's close button. Dismiss immediately via UIKit,
-        /// then clear SwiftUI state so the presenter doesn't re-present.
+        /// Called by the player's close button. Close the gate first (so the
+        /// presenting page is portrait during the coordinated dismiss), then
+        /// dismiss through UIKit.
         func requestClose() {
-            presented?.dismiss(animated: true)
+            OrientationGate.playerActive = false
+            let controller = presented
+            if let controller, !controller.isBeingDismissed {
+                controller.dismiss(animated: true)
+            }
             onRequestClose()
         }
 
+        /// System-driven dismissal (e.g. edge swipe): restore the gate and
+        /// mirror the state back into SwiftUI.
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            OrientationGate.playerActive = false
             onRequestClose()
         }
     }

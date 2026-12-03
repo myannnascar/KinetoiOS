@@ -41,11 +41,12 @@ struct PlayerView: View {
     @State private var techLine = ""
     @State private var rateApplied = false
     @State private var showDiagnostics = false
-    /// Server statistics from Jellyfin's official endpoints, shown on demand.
-    @State private var showStats = false
-    @State private var itemCounts: JFItemCounts?
-    @State private var systemInfo: JFSystemInfo?
-    @State private var statsLoading = false
+    /// Current video's technical + playback info, from Jellyfin's
+    /// `itemDetail(id:)` (MediaStreams / UserData). Shown as a standalone card
+    /// in the top-left corner, on demand.
+    @State private var showMediaInfo = false
+    @State private var mediaInfo: JFItem?
+    @State private var mediaInfoLoading = false
 
     @State private var subtitleOptions: [SubtitleOption] = []
     @State private var selectedSubtitleKey = "off"
@@ -108,6 +109,23 @@ struct PlayerView: View {
                 if showControls {
                     scrim
                     controlsLayer(width: size.width, height: size.height)
+                }
+
+                // Current-video info: a standalone card pinned to the
+                // top-left, opened from the settings chip. Not nested inside
+                // the settings capsule (HIG popovers.md: one popover at a
+                // time; a distinct task gets its own surface).
+                if showMediaInfo {
+                    mediaInfoCard(maxHeight: size.height - Screen.topInset - 70)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.leading, 16)
+                        .padding(.top, Screen.topInset + 46)
+                        .transition(
+                            reduceMotion
+                                ? AnyTransition.identity
+                                : AnyTransition.opacity.combined(with: .scale(scale: 0.94, anchor: .topLeading))
+                        )
+                        .task { await loadMediaInfoIfNeeded() }
                 }
 
                 if countdown != nil || seriesFinished {
@@ -240,7 +258,23 @@ struct PlayerView: View {
 
     // MARK: - Controls
 
+    @ViewBuilder
     private func controlsLayer(width: CGFloat, height: CGFloat) -> some View {
+        // HIG motion.md + glassEffectTransition docs: Liquid Glass views must
+        // live in a GlassEffectContainer so the system owns their add/remove
+        // animation. A custom `.scale/.opacity` transition on a glass view
+        // re-composites the material every frame and stutters; the system's
+        // `.materialize` transition is GPU-optimized and brief.
+        let content = controlsContent(width: width, height: height)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 8) { content }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private func controlsContent(width: CGFloat, height: CGFloat) -> some View {
         VStack(spacing: 0) {
             topBar
             statusLine
@@ -248,21 +282,10 @@ struct PlayerView: View {
             if let panel {
                 // Sits immediately above the chip row that opened it, aligned
                 // trailing so it stays near its source (HIG popovers.md).
-                // The previous `.frame(width:)` on a centering VStack was what
-                // parked it in the middle of the picture.
                 panelLayer(panel, width: width, height: height)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, 16)
                     .padding(.bottom, 6)
-                    // HIG motion.md: brief, precise feedback tied to the tap.
-                    // Scale out from the chip that opened it instead of sliding
-                    // the whole block up from the bottom edge.
-                    .transition(
-                        reduceMotion
-                            ? AnyTransition.identity
-                            : AnyTransition.scale(scale: 0.82, anchor: panelAnchor)
-                                .combined(with: .opacity)
-                    )
             }
             bottomBar
         }
@@ -675,16 +698,20 @@ struct PlayerView: View {
 
                 PanelDivider()
 
-                Button { showStats.toggle() } label: {
+                Button {
+                    closePanel()
+                    showMediaInfo = true
+                    scheduleHide()
+                } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "chart.bar")
+                        Image(systemName: "info.circle")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(K.accent)
-                        Text("统计信息")
+                        Text("视频信息")
                             .font(.subheadline)
                             .foregroundStyle(.white)
                         Spacer(minLength: 0)
-                        Image(systemName: showStats ? "chevron.up" : "chevron.down")
+                        Image(systemName: "chevron.up.right")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.55))
                     }
@@ -693,11 +720,6 @@ struct PlayerView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-
-                if showStats {
-                    statsView
-                        .task { await loadStatsIfNeeded() }
-                }
 
                 PanelDivider()
 
@@ -710,57 +732,162 @@ struct PlayerView: View {
         }
     }
 
-    /// Statistics from the server, laid out as labelled rows in one group —
-    /// matches the capsule's existing list style (HIG layout.md: group related
-    /// items, align for scanning, use semantic text styles).
+    /// A standalone card for the *current video's* information. Jellyfin's
+    /// `Item` (MediaStreams + UserData) is the authoritative source. Grouped
+    /// label/value rows follow HIG layout.md; the glass surface follows
+    /// materials.md (regular glass for text-heavy content).
     @ViewBuilder
-    private var statsView: some View {
+    private func mediaInfoCard(maxHeight: CGFloat) -> some View {
+        let info = mediaInfo ?? current
+        let video = info.mediaStreams?.first(where: { $0.isVideo })
+        let audio = info.mediaStreams?.first(where: { $0.isAudio })
+        let subtitleCount = info.mediaStreams?.filter { $0.type == "Subtitle" }.count ?? 0
+        let userData = info.userData
+
         VStack(alignment: .leading, spacing: 0) {
-            if statsLoading && itemCounts == nil && systemInfo == nil {
+            HStack(spacing: 8) {
+                Image(systemName: "info.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(K.accent)
+                Text("视频信息")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 12)
+                Button { showMediaInfo = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭视频信息")
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.12))
+                .frame(height: 0.5)
+
+            if mediaInfoLoading && mediaInfo == nil {
                 HStack(spacing: 8) {
                     ProgressView().tint(.white)
-                    Text("读取服务器统计…").font(.caption).foregroundStyle(.white.opacity(0.7))
+                    Text("读取视频信息…").font(.caption).foregroundStyle(.white.opacity(0.7))
                 }
-                .frame(minHeight: 38).padding(.horizontal, 14)
-            } else if let counts = itemCounts {
-                statRow("电影", "\(counts.movieCount ?? 0)")
-                statRow("剧集", "\(counts.seriesCount ?? 0)")
-                statRow("集数", "\(counts.episodeCount ?? 0)")
-                statRow("音乐", "\(counts.songCount ?? 0)")
-                statRow("条目总数", "\(counts.itemCount ?? 0)")
+                .frame(minHeight: 40).padding(.horizontal, 14)
             } else {
-                Text("服务器未返回统计信息")
-                    .font(.caption).foregroundStyle(.white.opacity(0.6))
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-            }
-            if let info = systemInfo {
-                PanelDivider()
-                statRow("服务器", info.serverName ?? "—")
-                statRow("版本", info.version ?? "—")
-                statRow("系统", info.operatingSystem ?? "—")
+                ScrollView(showsIndicators: false) {
+                    // Title block.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(info.name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        if let series = info.seriesName {
+                            Text(series)
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.6))
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+
+                    MediaInfoDivider()
+
+                    // Video stream.
+                if let video {
+                    mediaInfoSection("视频") {
+                        mediaInfoRow("编码", video.codec?.uppercased() ?? "—")
+                        if let width = video.width, let height = video.height {
+                            mediaInfoRow("分辨率", "\(width)×\(height)")
+                        }
+                        if let fps = video.frameRate, fps > 0 {
+                            mediaInfoRow("帧率", String(format: "%g fps", fps))
+                        }
+                        if let rate = video.bitRate, rate > 0 {
+                            mediaInfoRow("码率", String(format: "%.1f Mbps", Double(rate) / 1_000_000))
+                        }
+                    }
+                }
+
+                // Audio stream.
+                if let audio {
+                    MediaInfoDivider()
+                    mediaInfoSection("音频") {
+                        mediaInfoRow("编码", audio.codec?.uppercased() ?? "—")
+                        if let ch = audio.channels, ch > 0 {
+                            mediaInfoRow("声道", "\(ch)")
+                        }
+                        if let sr = audio.sampleRate, sr > 0 {
+                            mediaInfoRow("采样率", "\(sr / 1000) kHz")
+                        }
+                        if let lang = audio.language, !lang.isEmpty {
+                            mediaInfoRow("语言", lang)
+                        }
+                    }
+                }
+
+                if subtitleCount > 0 {
+                    MediaInfoDivider()
+                    mediaInfoSection("字幕") {
+                        mediaInfoRow("字幕轨", "\(subtitleCount)")
+                    }
+                }
+
+                    // Playback stats from UserData.
+                    if let userData {
+                        MediaInfoDivider()
+                        mediaInfoSection("播放") {
+                            if let plays = userData.playCount {
+                                mediaInfoRow("播放次数", "\(plays)")
+                            }
+                            mediaInfoRow("状态", userData.played == true ? "已播放" : "未播放")
+                            if userData.isFavorite == true {
+                                mediaInfoRow("收藏", "是")
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: max(120, maxHeight - 34))
             }
         }
-        .padding(.top, 2)
+        .frame(width: 300)
+        .modifier(GlassCapsuleShape())
+        .environment(\.colorScheme, .dark)
     }
 
-    private func statRow(_ label: String, _ value: String) -> some View {
+    @ViewBuilder
+    private func mediaInfoSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(K.accent)
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+            content()
+        }
+    }
+
+    private func mediaInfoRow(_ label: String, _ value: String) -> some View {
         HStack(spacing: 8) {
             Text(label).font(.caption).foregroundStyle(.white.opacity(0.65))
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
             Text(value).font(.caption.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.white).lineLimit(1)
         }
-        .frame(minHeight: 30).padding(.horizontal, 14)
+        .frame(minHeight: 26).padding(.horizontal, 14)
     }
 
-    private func loadStatsIfNeeded() async {
-        guard itemCounts == nil && systemInfo == nil else { return }
-        statsLoading = true
-        async let counts: JFItemCounts? = try? client.itemCounts()
-        async let info: JFSystemInfo? = try? client.systemInfo()
-        itemCounts = await counts
-        systemInfo = await info
-        statsLoading = false
+    private func loadMediaInfoIfNeeded() async {
+        guard mediaInfo == nil else { return }
+        mediaInfoLoading = true
+        let detail: JFItem? = try? await client.itemDetail(id: current.id)
+        mediaInfo = detail
+        mediaInfoLoading = false
     }
 
     private var subtitleSizeControl: some View {
@@ -1017,19 +1144,6 @@ struct PlayerView: View {
         panel = kind
     }
 
-    /// The capsule scales out from the chip that opened it. The four chips sit
-    /// along the trailing edge (字幕 → 设置, left to right); map each panel to
-    /// its chip's horizontal position so the origin matches the tap.
-    private var panelAnchor: UnitPoint {
-        guard let panel else { return .bottomTrailing }
-        switch panel {
-        case .subtitles: return UnitPoint(x: 0.34, y: 1)
-        case .audio: return UnitPoint(x: 0.55, y: 1)
-        case .speed: return UnitPoint(x: 0.78, y: 1)
-        case .settings: return .bottomTrailing
-        }
-    }
-
     private func closePanel() {
         panel = nil
         scheduleHide()
@@ -1243,6 +1357,8 @@ struct PlayerView: View {
         rateApplied = false
         techLine = ""
         panel = nil
+        showMediaInfo = false
+        mediaInfo = nil
         current = target
         // Each episode is a fresh mpv file with fresh track IDs; re-apply the
         // season's remembered choice when its tracks become ready.
@@ -1428,6 +1544,17 @@ enum SubtitleNaming {
 /// `glassEffect(_:in:)` is iOS 26+; `.clear` is the variant HIG `materials.md`
 /// prescribes for components that float above rich media backgrounds. Older
 /// systems fall back to the standard thin material — same shape and layout.
+/// Hairline separator inside the media-info card (kept local to the player).
+struct MediaInfoDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.10))
+            .frame(height: 0.5)
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+    }
+}
+
 struct GlassCapsuleShape: ViewModifier {
     private static let cornerRadius: CGFloat = 18
 
@@ -1439,10 +1566,15 @@ struct GlassCapsuleShape: ViewModifier {
                 // it blurs and adjusts background luminosity for legibility.
                 // `.clear` is for components with little or no text over media;
                 // on this text-heavy list it washed the labels out.
-                content.glassEffect(
-                    .regular,
-                    in: RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-                )
+                content
+                    .glassEffect(
+                        .regular,
+                        in: RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                    )
+                    // System-owned add/remove animation for the glass material.
+                    // This is what keeps the chip tap responsive (no per-frame
+                    // re-compositing from a custom transform transition).
+                    .glassEffectTransition(.materialize)
             } else {
                 content
                     .background(
