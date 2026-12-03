@@ -42,6 +42,10 @@ struct JFMediaStream: Codable, Sendable {
     let displayTitle: String?
     let isExternal: Bool?
     let deliveryURL: String?
+    let width: Int?
+    let height: Int?
+    let bitRate: Int?
+    let frameRate: Double?
 
     enum CodingKeys: String, CodingKey {
         case index = "Index"
@@ -51,6 +55,29 @@ struct JFMediaStream: Codable, Sendable {
         case displayTitle = "DisplayTitle"
         case isExternal = "IsExternal"
         case deliveryURL = "DeliveryUrl"
+        case width = "Width"
+        case height = "Height"
+        case bitRate = "BitRate"
+        case frameRate = "FrameRate"
+    }
+
+    var isVideo: Bool { type == "Video" }
+    var isAudio: Bool { type == "Audio" }
+
+    /// "HEVC · 1920×1080 · 60FPS · 8.3 Mbps" — everything reported by the server.
+    var technicalLine: String {
+        var parts: [String] = []
+        if let codec, !codec.isEmpty { parts.append(codec.uppercased()) }
+        if let width, let height, width > 0, height > 0 {
+            parts.append("\(width)×\(height)")
+        }
+        if let frameRate, frameRate > 0 {
+            parts.append(String(format: "%gFPS", frameRate.rounded()))
+        }
+        if let bitRate, bitRate > 0 {
+            parts.append(String(format: "%.1f Mbps", Double(bitRate) / 1_000_000))
+        }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -231,13 +258,18 @@ struct JFItemMeta: Sendable {
     let mediaSourceID: String
     let playSessionID: String?
     let subtitleStreams: [JFMediaStream]
+    let videoStream: JFMediaStream?
+    let audioStream: JFMediaStream?
 
     init(item: JFItem) {
         self.resumeTicks = item.userData?.playbackPositionTicks ?? 0
         self.played = item.userData?.played ?? false
         self.mediaSourceID = item.mediaSources?.first?.id ?? item.id
         self.playSessionID = item.mediaSources?.first?.playSessionID
-        self.subtitleStreams = (item.mediaStreams ?? []).filter { $0.type == "Subtitle" }
+        let streams = item.mediaStreams ?? []
+        self.subtitleStreams = streams.filter { $0.type == "Subtitle" }
+        self.videoStream = streams.first(where: { $0.type == "Video" })
+        self.audioStream = streams.first(where: { $0.type == "Audio" })
     }
 }
 
@@ -253,7 +285,7 @@ struct JFPlaybackInfo: Codable, Sendable {
 
 /// A server-defined library view. `CollectionType` is the server's own
 /// classification ("movies", "tvshows", ...) — the app never invents one.
-struct JFLibraryView: Identifiable, Sendable {
+struct JFLibraryView: Identifiable, Sendable, Codable {
     let id: String
     let name: String
     let collectionType: String?

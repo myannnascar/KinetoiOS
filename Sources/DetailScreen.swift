@@ -39,36 +39,75 @@ struct DetailScreenView: View {
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
-            let heroHeight = min(max(geo.size.height * 0.44, 320), 460)
+            let h = geo.size.height
+            let top = Screen.topInset
+            let bottom = Screen.bottomInset
+            let heroHeight = min(max(h * 0.52, 380), 540)
 
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 26) {
-                    identity(width: w, height: heroHeight)
-                    if model.isSeries {
-                        seriesSection
-                    } else {
-                        movieSection
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    heroBlock(width: w, height: heroHeight)
+
+                    VStack(alignment: .leading, spacing: 26) {
+                        if model.isSeries {
+                            seriesSection
+                        } else {
+                            movieSection
+                        }
+                        castSection
+                        if let error = model.error {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .textSelection(.enabled)
+                                .padding(.horizontal, K.pagePadding)
+                        }
                     }
-                    castSection
-                    if let error = model.error {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, K.pagePadding)
-                    }
+                    .frame(width: w, alignment: .leading)
+                    .padding(.top, 24)
+                    .padding(.bottom, 32 + bottom)
+                    .background(K.background)
                 }
                 .frame(width: w, alignment: .leading)
-                .padding(.bottom, 48)
             }
-            .frame(width: w, height: geo.size.height)
-            .background {
-                CinematicBackdrop(url: backdropURL)
-                    .ignoresSafeArea()
+            .frame(width: w, height: h)
+            .background(K.background)
+            .overlay(alignment: .topLeading) {
+                backButton.padding(.top, top)
             }
-            .overlay(alignment: .topLeading) { backButton }
             .overlay(alignment: .bottom) { loadingPill }
         }
+        .ignoresSafeArea()
+    }
+
+    // MARK: Hero
+
+    private func heroBlock(width: CGFloat, height: CGFloat) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            ZStack {
+                K.backgroundSoft
+                Artwork(url: backdropURL, contentMode: .fill)
+                    .frame(width: width, height: height)
+                    .clipped()
+            }
+            .frame(width: width, height: height)
+
+            LinearGradient(
+                stops: [
+                    .init(color: K.background.opacity(0.62), location: 0),
+                    .init(color: K.background.opacity(0.08), location: 0.28),
+                    .init(color: K.background.opacity(0.46), location: 0.66),
+                    .init(color: K.background.opacity(0.94), location: 0.9),
+                    .init(color: K.background, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            identity(width: width, height: height)
+        }
+        .frame(width: width, height: height)
+        .clipped()
     }
 
     // MARK: Identity
@@ -352,7 +391,7 @@ struct DetailScreenView: View {
             .padding(.horizontal, 14)
             .frame(height: 36)
             .glassCapsule()
-            .padding(.bottom, 16)
+            .padding(.bottom, Screen.bottomInset + 12)
             .allowsHitTesting(false)
         }
     }

@@ -1,5 +1,39 @@
 import SwiftUI
 
+#if os(iOS)
+import UIKit
+#endif
+
+/// Device safe-area metrics. Screens that draw full-bleed artwork ignore the
+/// safe area and lay their chrome out with these insets instead, which keeps the
+/// hero image edge-to-edge without ever letting layout escape the viewport.
+enum Screen {
+    static var topInset: CGFloat {
+        #if os(iOS)
+        window?.safeAreaInsets.top ?? 0
+        #else
+        0
+        #endif
+    }
+
+    static var bottomInset: CGFloat {
+        #if os(iOS)
+        window?.safeAreaInsets.bottom ?? 0
+        #else
+        0
+        #endif
+    }
+
+    #if os(iOS)
+    private static var window: UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }
+    }
+    #endif
+}
+
 /// One design language for the whole app: a near-black canvas, one warm accent,
 /// one radii scale, semantic type styles (so Dynamic Type works), and materials
 /// used only for floating chrome — never for content.
@@ -21,14 +55,8 @@ enum K {
     static let radiusCard: CGFloat = 16
     static let radiusPanel: CGFloat = 24
 
-    static let pagePadding: CGFloat = 20
+    static let pagePadding: CGFloat = 24
     static let railSpacing: CGFloat = 12
-
-    /// Text column width for one screen width. Every layout takes its width from
-    /// a single `GeometryReader` so nothing can grow past the viewport.
-    static func contentWidth(_ width: CGFloat) -> CGFloat {
-        max(0, width - pagePadding * 2)
-    }
 }
 
 extension Color {
@@ -40,60 +68,6 @@ extension Color {
         let g = Double((value >> 8) & 0xFF) / 255
         let b = Double(value & 0xFF) / 255
         self.init(.sRGB, red: r, green: g, blue: b, opacity: 1)
-    }
-}
-
-// MARK: - Backdrop
-
-/// Full-bleed artwork layer. Always attached with `.background { }` so it can
-/// never influence the size of the content above it — a backdrop that took part
-/// in layout was the root cause of the off-screen content bugs.
-struct CinematicBackdrop: View {
-    let url: URL?
-    var topScrim: CGFloat = 0.55
-    var bottomScrim: CGFloat = 0.97
-
-    var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [K.surfaceRaised, K.backgroundSoft, K.background],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            if let url {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-            }
-
-            // Vertical scrim: keeps the status bar, hero copy and rails legible.
-            LinearGradient(
-                stops: [
-                    .init(color: K.background.opacity(topScrim), location: 0),
-                    .init(color: K.background.opacity(0.18), location: 0.26),
-                    .init(color: K.background.opacity(0.42), location: 0.58),
-                    .init(color: K.background.opacity(0.88), location: 0.82),
-                    .init(color: K.background.opacity(bottomScrim), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            // Leading scrim: the hero copy sits on the leading side of every page.
-            LinearGradient(
-                colors: [Color.black.opacity(0.45), Color.black.opacity(0.05), .clear],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-        }
-        .clipped()
-        .accessibilityHidden(true)
     }
 }
 
@@ -226,7 +200,7 @@ struct IconButton: View {
 struct SectionHeading: View {
     let title: String
     var subtitle: String?
-    var actionTitle: String? = nil
+    var count: Int? = nil
     var action: (() -> Void)? = nil
 
     var body: some View {
@@ -240,19 +214,23 @@ struct SectionHeading: View {
                     .foregroundStyle(K.textMuted)
             }
             Spacer(minLength: 0)
-            if let actionTitle, let action {
+            if let action {
                 Button(action: action) {
-                    HStack(spacing: 2) {
-                        Text(actionTitle)
+                    HStack(spacing: 3) {
+                        if let count {
+                            Text("\(count)")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(K.textMuted)
+                        }
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(K.textMuted)
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(K.accent)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("查看全部 \(title)")
             }
         }
     }

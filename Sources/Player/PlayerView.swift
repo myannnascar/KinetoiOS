@@ -1,16 +1,17 @@
 import SwiftUI
 import MPVUI
 
-/// Full-screen player. Video stays untouched (official MPVUI surface); all
-/// chrome lives above it in one consistent control layer. Plain-text subtitles
-/// are drawn by SwiftUI; ASS/SSA effects render inside mpv with the bundled
-/// Noto Sans CJK SC font configured in PlaybackController.
+/// Full-screen player. The video surface stays untouched (official MPVUI view);
+/// the chrome is a thin monochrome layer: title + close/rotate on top, a single
+/// bottom block with the server's technical line, a hairline progress bar and
+/// the transport buttons.
 struct PlayerView: View {
     let item: JFItem
     let client: JFClient
     @StateObject private var controller = PlaybackController()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     @State private var showControls = true
     @State private var landscape = false
     @State private var hideTask: Task<Void, Never>?
@@ -18,6 +19,7 @@ struct PlayerView: View {
     @State private var seekTarget: Double = 0
     @State private var subtitleSize: CGFloat = 20
     @State private var showDiagnostics = false
+    @State private var techLine = ""
 
     var body: some View {
         ZStack {
@@ -29,63 +31,54 @@ struct PlayerView: View {
                 .onTapGesture { toggleControls() }
 
             if !controller.ready && controller.errorMessage == nil {
-                VStack(spacing: 12) {
+                HStack(spacing: 8) {
                     ProgressView().tint(.white)
-                    Text("正在载入影片…")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.75))
+                    Text("正在载入…")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.7))
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
                 .background(Capsule().fill(.ultraThinMaterial))
-                .overlay { Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7) }
                 .allowsHitTesting(false)
-            }
-
-            if let message = controller.errorMessage {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(Color.red.opacity(0.78)))
-                    .padding(.top, 54)
-                    .allowsHitTesting(false)
             }
 
             if !controller.subtitleText.isEmpty {
                 VStack {
                     Spacer(minLength: 0)
                     Text(controller.subtitleText)
-                        .font(.system(size: subtitleSize, weight: .semibold, design: .rounded))
+                        .font(.system(size: subtitleSize, weight: .semibold))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(Color.black.opacity(0.48), in: Capsule())
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, showControls ? (landscape ? 132 : 176) : 46)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, showControls ? (landscape ? 150 : 190) : 56)
                         .shadow(color: .black.opacity(0.9), radius: 4, y: 2)
                 }
                 .allowsHitTesting(false)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: controller.subtitleText)
             }
 
             if showControls {
-                LinearGradient(
-                    colors: [Color.black.opacity(0.82), .clear, .clear, Color.black.opacity(0.86)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-
-                VStack {
+                scrim
+                VStack(spacing: 0) {
                     topBar
+                    if let message = controller.errorMessage {
+                        Text(message)
+                            .font(.caption2)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.red.opacity(0.7), in: Capsule())
+                            .padding(.top, 10)
+                            .allowsHitTesting(false)
+                    }
                     Spacer(minLength: 0)
-                    controlPanel
+                    bottomBar
                 }
+                .transition(.opacity)
             }
         }
         .statusBarHidden(true)
@@ -95,143 +88,158 @@ struct PlayerView: View {
             OrientationController.unlock()
             controller.stop()
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showControls)
     }
 
-    // MARK: - Chrome
+    // MARK: - Scrim
+
+    private var scrim: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [Color.black.opacity(0.78), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 150)
+            Spacer(minLength: 0)
+            LinearGradient(colors: [.clear, Color.black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 240)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    // MARK: - Top
 
     private var topBar: some View {
-        HStack(spacing: 12) {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(.white)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7) }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("返回")
+        ZStack {
+            Text(headerTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+                .padding(.horizontal, 130)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.seriesName ?? item.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                if item.isEpisode {
-                    Text(item.name)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.68))
-                        .lineLimit(1)
+            HStack(spacing: 4) {
+                barButton("xmark", label: "关闭") { dismiss() }
+                Spacer(minLength: 0)
+                barButton(landscape ? "rectangle.portrait" : "rectangle", label: "切换横竖屏") { toggleOrientation() }
+                Menu {
+                    settingsMenu
+                } label: {
+                    barIcon("ellipsis")
                 }
+                .accessibilityLabel("更多设置")
             }
-            Spacer(minLength: 12)
-
-            Button { toggleOrientation() } label: {
-                Image(systemName: landscape ? "rectangle.portrait" : "rectangle")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7) }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("切换横竖屏")
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 6)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
     }
 
-    private var controlPanel: some View {
-        VStack(spacing: 12) {
-            if let message = controller.errorMessage {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color.red.opacity(0.75), in: Capsule())
-                    .textSelection(.enabled)
-            }
+    private func barButton(_ system: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            barIcon(system)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
 
-            VStack(spacing: 4) {
-                Slider(
-                    value: Binding(
-                        get: { seeking ? seekTarget : controller.position },
-                        set: { newValue in
-                            seeking = true
-                            seekTarget = newValue
-                        }
-                    ),
-                    in: 0...max(controller.duration, 1),
-                    onEditingChanged: { editing in
-                        if !editing {
-                            controller.seek(to: seekTarget)
-                            seeking = false
-                        }
-                    },
-                    label: { EmptyView() }
-                )
-                .tint(K.accent)
+    private func barIcon(_ system: String) -> some View {
+        Image(systemName: system)
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
 
-                HStack {
-                    Text(formatTime(seeking ? seekTarget : controller.position))
-                    Spacer()
-                    Text(formatTime(controller.duration))
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.75))
-            }
+    private var headerTitle: String {
+        if item.isEpisode {
+            let code = MediaFormat.episodeCode(item).map { " · \($0)" } ?? ""
+            return (item.seriesName ?? item.name) + code
+        }
+        return item.name
+    }
 
+    // MARK: - Bottom
+
+    private var bottomBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                playerMenu(system: "captions.bubble", label: "字幕") { subtitleMenu }
-                transportButton(system: "gobackward.10", label: "快退 10 秒", size: 25) {
-                    controller.skip(by: -10)
+                Text(techLine.isEmpty ? "直接播放" : techLine)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.62))
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Menu { subtitleMenu } label: {
+                    barIcon("captions.bubble")
                 }
+                .accessibilityLabel("字幕")
+
+                playerMenu(system: "slider.horizontal.3", label: "设置") { settingsMenu }
+            }
+            .frame(height: 40)
+
+            HStack(spacing: 12) {
+                Text(timeLabel(displayPosition))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 44, alignment: .leading)
+
+                SeekBar(
+                    fraction: controller.duration > 0 ? displayPosition / controller.duration : 0,
+                    onScrub: { value in
+                        seeking = true
+                        seekTarget = value * controller.duration
+                    },
+                    onCommit: { value in
+                        controller.seek(to: value * controller.duration)
+                        seeking = false
+                    }
+                )
+                .disabled(controller.duration <= 0)
+
+                Text(timeLabel(controller.duration))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 52, alignment: .trailing)
+            }
+
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                transport("gobackward.10", label: "快退 10 秒") { controller.skip(by: -10) }
                 Button { controller.togglePlayback() } label: {
-                    Image(systemName: controller.isPaused ? "play.circle.fill" : "pause.circle.fill")
-                        .font(.system(size: 44))
+                    Image(systemName: controller.isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 56, height: 56)
+                        .frame(width: 64, height: 52)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(controller.isPaused ? "播放" : "暂停")
-                transportButton(system: "goforward.10", label: "快进 10 秒", size: 25) {
-                    controller.skip(by: 10)
-                }
-                playerMenu(system: "slider.horizontal.3", label: "设置") { settingsMenu }
+                transport("goforward.10", label: "快进 10 秒") { controller.skip(by: 10) }
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: 520)
-            .frame(maxWidth: .infinity)
+            .frame(height: 56)
 
             if showDiagnostics {
                 Text(controller.statusText)
                     .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(.white.opacity(0.5))
                     .textSelection(.enabled)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .padding(.bottom, 12)
-        .background(
-            RoundedRectangle(cornerRadius: K.radiusCard, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: K.radiusCard, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7)
-        }
-        .padding(.horizontal, landscape ? 40 : 12)
-        .padding(.bottom, landscape ? 18 : 26)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 14)
     }
 
-    private func transportButton(system: String, label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+    private var displayPosition: Double {
+        seeking ? seekTarget : controller.position
+    }
+
+    private func transport(_ system: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: system)
-                .font(.system(size: size, weight: .semibold))
+                .font(.system(size: 24, weight: .regular))
                 .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .contentShape(Circle())
+                .frame(width: 72, height: 52)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -239,18 +247,23 @@ struct PlayerView: View {
 
     private func playerMenu<Content: View>(system: String, label: String, @ViewBuilder content: () -> Content) -> some View {
         Menu { content() } label: {
-            VStack(spacing: 3) {
-                Image(systemName: system)
-                    .font(.system(size: 20, weight: .semibold))
-                Text(label)
-                    .font(.caption2)
-            }
-            .foregroundStyle(.white)
-            .frame(width: 52, height: 52)
-            .contentShape(Rectangle())
+            barIcon(system)
         }
-        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
+
+    private func timeLabel(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let total = Int(seconds)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, secs)
+            : String(format: "%d:%02d", minutes, secs)
+    }
+
+    // MARK: - Menus
 
     private var subtitleMenu: some View {
         Group {
@@ -348,17 +361,6 @@ struct PlayerView: View {
         OrientationController.lock(landscape ? .landscapeRight : .portrait)
     }
 
-    private func formatTime(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds > 0 else { return "0:00" }
-        let total = Int(seconds)
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let secs = total % 60
-        return hours > 0
-            ? String(format: "%d:%02d:%02d", hours, minutes, secs)
-            : String(format: "%d:%02d", minutes, secs)
-    }
-
     private func start() async {
         do {
             let info = try await client.playbackInfo(id: item.id)
@@ -368,6 +370,7 @@ struct PlayerView: View {
                 controller.fail("无效的播放地址")
                 return
             }
+            techLine = meta.videoStream?.technicalLine ?? ""
             let session = JFSession(
                 itemID: item.id,
                 mediaSourceID: mediaID,
@@ -384,6 +387,51 @@ struct PlayerView: View {
         } catch {
             controller.fail("\(error)")
         }
+    }
+}
+
+/// Hairline progress bar with a drag thumb — the reference player's scrubber.
+struct SeekBar: View {
+    let fraction: Double
+    var onScrub: (Double) -> Void
+    var onCommit: (Double) -> Void
+
+    @State private var dragging = false
+    @State private var dragFraction: Double = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let value = min(1, max(0, dragging ? dragFraction : fraction))
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.26))
+                    .frame(height: 3)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: value * width, height: 3)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: dragging ? 14 : 10, height: dragging ? 14 : 10)
+                    .offset(x: value * width - (dragging ? 7 : 5))
+            }
+            .frame(height: 24, alignment: .center)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        dragging = true
+                        dragFraction = min(1, max(0, gesture.location.x / width))
+                        onScrub(dragFraction)
+                    }
+                    .onEnded { _ in
+                        onCommit(dragFraction)
+                        dragging = false
+                    }
+            )
+        }
+        .frame(height: 24)
     }
 }
 

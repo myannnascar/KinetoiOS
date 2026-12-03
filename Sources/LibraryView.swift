@@ -48,7 +48,7 @@ struct LibraryView: View {
                 Button("取消", role: .cancel) {}
             }
         }
-        .task { await load() }
+        .task { await bootstrap() }
     }
 
     // MARK: - Artwork
@@ -69,51 +69,93 @@ struct LibraryView: View {
 
     // MARK: - Data
 
+    /// Show the last snapshot immediately, then refresh from the server. This is
+    /// what makes the app open "already loaded" instead of blank for a second.
+    private func bootstrap() async {
+        if model.heroes.isEmpty, let snapshot = FeedCache.load() {
+            model.heroes = snapshot.heroes
+            model.resume = snapshot.resume
+            model.upNext = snapshot.upNext
+            model.sections = snapshot.sections
+            model.loading = false
+        }
+        await load()
+    }
+
     private func load() async {
-        if model.hero == nil { model.loading = true }
+        if model.heroes.isEmpty { model.loading = true }
         model.error = nil
         defer { model.loading = false }
 
         do {
-            let serverViews = try await client.views()
-
+            // All three entry points fire together: the home screen should cost
+            // one round trip, not one per section.
+            async let viewsResult = client.views()
             async let resumeResult = client.resume(limit: 30)
             async let upNextResult = client.upNext(limit: 20)
+
+            let serverViews = try await viewsResult
+
+            // Every library is fetched concurrently: one slow view can no longer
+            // serially delay the whole home screen.
+            let loaded = await withTaskGroup(of: HomeSection?.self) { group -> [HomeSection] in
+                for view in serverViews {
+                    group.addTask {
+                        guard let response = try? await client.items(
+                            parentID: view.id,
+                            start: 0,
+                            limit: 9,
+                            includeTypes: LibraryMapping.includeTypes(for: view.collectionType)
+                        ), !response.items.isEmpty else { return nil }
+                        return HomeSection(
+                            id: view.id,
+                            title: view.name,
+                            subtitle: LibraryMapping.typeLabel(view.collectionType),
+                            totalCount: response.totalRecordCount ?? response.items.count,
+                            items: response.items,
+                            view: view
+                        )
+                    }
+                }
+                var result: [HomeSection] = []
+                for await section in group {
+                    if let section { result.append(section) }
+                }
+                // Keep the server's own view order.
+                return serverViews.compactMap { view in result.first { $0.id == view.id } }
+            }
+
             let resume = (try? await resumeResult)?.items ?? []
             let upNext = (try? await upNextResult)?.items ?? []
 
-            var sections: [HomeSection] = []
-            for view in serverViews {
-                let response = try? await client.items(
-                    parentID: view.id,
-                    start: 0,
-                    limit: 40,
-                    includeTypes: Self.includeTypes(for: view.collectionType)
-                )
-                let items = response?.items ?? []
-                guard !items.isEmpty else { continue }
-                sections.append(
-                    HomeSection(
-                        id: view.id,
-                        title: view.name,
-                        subtitle: Self.typeLabel(view.collectionType),
-                        shape: view.collectionType == "movies" ? .portrait : .landscape,
-                        items: items,
-                        view: view
-                    )
-                )
+            var heroes: [JFItem] = []
+            var seen = Set<String>()
+            for item in resume + upNext + loaded.flatMap({ $0.items.prefix(2) }) {
+                guard seen.insert(item.id).inserted else { continue }
+                guard item.backdropTag != nil || item.artworkTag != nil else { continue }
+                heroes.append(item)
+                if heroes.count >= 5 { break }
             }
 
-            model.hero = resume.first ?? upNext.first ?? sections.first?.items.first
+            model.heroes = heroes
             model.resume = resume
             model.upNext = upNext
-            model.sections = sections
+            model.sections = loaded
+
+            FeedCache.save(
+                FeedSnapshot(heroes: heroes, resume: resume, upNext: upNext, sections: loaded)
+            )
         } catch {
             model.error = "\(error)"
         }
     }
 
-    fileprivate static func typeLabel(_ type: String?) -> String? {
+}
+
+/// Server classification mapping. Lives outside the view so it can be called
+/// from a background task group without hopping to the main actor.
+enum LibraryMapping {
+    static func typeLabel(_ type: String?) -> String? {
         switch type {
         case "movies": return "电影"
         case "tvshows": return "剧集"
@@ -124,7 +166,7 @@ struct LibraryView: View {
         }
     }
 
-    fileprivate static func includeTypes(for type: String?) -> String? {
+    static func includeTypes(for type: String?) -> String? {
         switch type {
         case "movies": return "Movie"
         case "tvshows": return "Series"
@@ -231,7 +273,7 @@ struct CollectionView: View {
                 parentID: view.id,
                 start: 0,
                 limit: 300,
-                includeTypes: LibraryView.includeTypes(for: view.collectionType)
+                includeTypes: LibraryMapping.includeTypes(for: view.collectionType)
             )
             items = response.items
         } catch {

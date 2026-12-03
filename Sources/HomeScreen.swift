@@ -4,17 +4,19 @@ import SwiftUI
 
 /// One server library section on the home screen. Title, type and contents all
 /// come from Jellyfin; the app never re-classifies them.
-struct HomeSection: Identifiable {
+struct HomeSection: Identifiable, Codable {
     let id: String
     let title: String
     var subtitle: String?
-    var shape: CardShape
+    var totalCount: Int
     var items: [JFItem]
     var view: JFLibraryView?
 }
 
 struct HomeModel {
-    var hero: JFItem?
+    /// Rotating hero candidates (server artwork only); the first is the resume
+    /// item when the server has one.
+    var heroes: [JFItem] = []
     var resume: [JFItem] = []
     var upNext: [JFItem] = []
     var sections: [HomeSection] = []
@@ -22,14 +24,15 @@ struct HomeModel {
     var error: String?
 
     var isEntirelyEmpty: Bool {
-        hero == nil && resume.isEmpty && upNext.isEmpty && sections.isEmpty
+        heroes.isEmpty && resume.isEmpty && upNext.isEmpty && sections.isEmpty
     }
 }
 
 // MARK: - Screen
 
-/// Home: one full-screen artwork layer with the content floating on top.
-/// Every horizontal rail is locked to `width`, so no row can widen the page.
+/// Home: full-bleed artwork in the upper two thirds, an opaque content surface
+/// below it (HIG: a background layer stays opaque and never lets content show
+/// through it), and every row locked to the page width.
 struct HomeScreenView: View {
     let model: HomeModel
     let imageURL: (JFItem, ArtworkKind, Int) -> URL?
@@ -41,169 +44,234 @@ struct HomeScreenView: View {
     var onRetry: () -> Void = {}
     var onRefresh: () async -> Void = {}
 
+    @State private var heroIndex = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let heroHeight = min(max(geo.size.height * 0.56, 380), 560)
+            let height = geo.size.height
+            let top = Screen.topInset
+            let bottom = Screen.bottomInset
+            let heroHeight = min(max(height * 0.66, 420), 680)
 
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 28) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     hero(width: width, height: heroHeight)
-
-                    if !model.resume.isEmpty {
-                        MediaRail(
-                            title: "继续观看",
-                            subtitle: "接着上次的位置",
-                            items: model.resume,
-                            shape: .landscape,
-                            width: width,
-                            imageURL: imageURL,
-                            onTap: playOrOpen
-                        )
-                    }
-
-                    if !model.upNext.isEmpty {
-                        MediaRail(
-                            title: "接下来观看",
-                            subtitle: nil,
-                            items: model.upNext,
-                            shape: .landscape,
-                            width: width,
-                            imageURL: imageURL,
-                            onTap: playOrOpen
-                        )
-                    }
-
-                    ForEach(model.sections) { section in
-                        MediaRail(
-                            title: section.title,
-                            subtitle: section.subtitle,
-                            items: section.items,
-                            shape: section.shape,
-                            width: width,
-                            imageURL: imageURL,
-                            onShowAll: section.view.map { view in { onShowAll(view) } },
-                            onTap: playOrOpen
-                        )
-                    }
-
-                    if let error = model.error {
-                        MessageCard(
-                            systemImage: "wifi.exclamationmark",
-                            title: "内容加载失败",
-                            message: error,
-                            actionTitle: "重试",
-                            action: onRetry
-                        )
-                        .padding(.horizontal, K.pagePadding)
-                    }
-
-                    if model.isEntirelyEmpty && !model.loading && model.error == nil {
-                        MessageCard(
-                            systemImage: "rectangle.on.rectangle.slash",
-                            title: "服务器上还没有内容",
-                            message: "请先在 Jellyfin 中添加媒体库，然后下拉刷新。"
-                        )
-                        .padding(.horizontal, K.pagePadding)
-                    }
+                    content(width: width, bottomInset: bottom)
                 }
                 .frame(width: width, alignment: .leading)
-                .padding(.bottom, 48)
             }
-            .frame(width: width, height: geo.size.height)
-            .background {
-                CinematicBackdrop(url: backdropURL)
-                    .ignoresSafeArea()
-            }
+            .frame(width: width, height: height)
+            .background(K.background)
+            .overlay(alignment: .top) { chrome(width: width, topInset: top) }
             .refreshable { await onRefresh() }
-            .overlay(alignment: .top) { chrome(width: width) }
+            .task(id: rotationKey) { await rotateHero() }
         }
+        .ignoresSafeArea()
+    }
+
+    private var currentHero: JFItem? {
+        guard !model.heroes.isEmpty else { return nil }
+        return model.heroes[heroIndex % model.heroes.count]
     }
 
     // MARK: Hero
 
     private func hero(width: CGFloat, height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Spacer(minLength: 0)
+        ZStack(alignment: .bottomLeading) {
+            artworkLayer(width: width, height: height)
 
-            if let hero = model.hero {
-                Text(eyebrow(for: hero))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(K.accent)
-                    .textCase(.uppercase)
-                    .kerning(0.6)
+            LinearGradient(
+                stops: [
+                    .init(color: K.background.opacity(0.72), location: 0),
+                    .init(color: K.background.opacity(0.10), location: 0.22),
+                    .init(color: K.background.opacity(0.24), location: 0.52),
+                    .init(color: K.background.opacity(0.86), location: 0.84),
+                    .init(color: K.background, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
 
-                Text(hero.shortTitle)
-                    .font(.largeTitle.weight(.bold))
-                    .foregroundStyle(K.text)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.75)
-                    .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
+            LinearGradient(
+                colors: [Color.black.opacity(0.42), .clear],
+                startPoint: .leading,
+                endPoint: .center
+            )
 
-                Text(MediaFormat.metaLine(hero, includeType: true))
-                    .font(.footnote)
-                    .foregroundStyle(K.textMuted)
-
-                if let overview = hero.overview, !overview.isEmpty {
-                    Text(overview)
-                        .font(.footnote)
-                        .foregroundStyle(K.textMuted)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
+            ZStack(alignment: .bottomLeading) {
+                if let hero = currentHero {
+                    heroCopy(hero)
+                        .id(hero.id)
+                        .transition(.opacity)
+                } else {
+                    placeholderCopy
                 }
+            }
+            .padding(.horizontal, K.pagePadding)
+            .padding(.bottom, 26)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: heroIndex)
 
-                HStack(spacing: 10) {
-                    if hero.isSeries {
-                        PrimaryAction(title: "查看选集", systemImage: "list.bullet", compact: true) { onOpen(hero) }
-                    } else {
-                        PrimaryAction(title: primaryTitle(for: hero), compact: true) { onPlay(hero) }
-                        SecondaryAction(title: "详情", systemImage: "info.circle") { onOpen(hero) }
-                    }
-                }
-                .padding(.top, 4)
-            } else {
-                Text("我的影库")
-                    .font(.largeTitle.weight(.bold))
-                    .foregroundStyle(K.text)
-                HStack(spacing: 8) {
-                    if model.loading {
-                        ProgressView().tint(K.textMuted)
-                        Text("正在读取服务器…")
-                    } else {
-                        Text(model.error == nil ? "服务器上还没有内容" : "无法连接服务器")
-                    }
-                }
-                .font(.footnote)
-                .foregroundStyle(K.textMuted)
+            if model.heroes.count > 1 {
+                DotPager(count: model.heroes.count, index: heroIndex)
+                    .padding(.trailing, K.pagePadding)
+                    .padding(.bottom, 34)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
         }
-        .padding(.horizontal, K.pagePadding)
-        .frame(width: width, height: height, alignment: .bottomLeading)
+        .frame(width: width, height: height)
+        .clipped()
     }
 
-    private var backdropURL: URL? {
-        guard let hero = model.hero else { return nil }
-        if hero.backdropTag != nil { return imageURL(hero, .backdrop, 1400) }
-        return imageURL(hero, .primary, 900)
-    }
-
-    private func eyebrow(for item: JFItem) -> String {
-        if let position = item.userData?.playbackPositionTicks, position > 0 {
-            return "继续观看 · \(MediaFormat.clock(Double(position) / 1e7))"
+    private func artworkLayer(width: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            K.backgroundSoft
+            ForEach(Array(model.heroes.enumerated()), id: \.element.id) { index, item in
+                Artwork(url: heroArtwork(item), contentMode: .fill)
+                    .frame(width: width, height: height)
+                    .clipped()
+                    .opacity(index == heroIndex % max(1, model.heroes.count) ? 1 : 0)
+            }
         }
-        return item.isSeries ? "剧集" : item.isMovie ? "电影" : "为你精选"
+        .frame(width: width, height: height)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.85), value: heroIndex)
     }
 
-    private func primaryTitle(for item: JFItem) -> String {
-        if let position = item.userData?.playbackPositionTicks, position > 0 {
-            return "继续播放"
+    private func heroCopy(_ hero: JFItem) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(eyebrow(for: hero))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(K.accent)
+                .kerning(0.4)
+
+            Text(hero.shortTitle)
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(K.text)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .shadow(color: .black.opacity(0.45), radius: 12, y: 3)
+
+            let pills = MediaFormat.heroPills(hero)
+            if !pills.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(pills, id: \.self) { pill in
+                        Text(pill)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(K.text.opacity(0.9))
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
+                            .background(Capsule().fill(Color.white.opacity(0.14)))
+                            .overlay { Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5) }
+                    }
+                }
+            }
+
+            if let overview = hero.overview, !overview.isEmpty {
+                Text(overview)
+                    .font(.footnote)
+                    .foregroundStyle(K.text.opacity(0.78))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 10) {
+                if hero.isSeries {
+                    PrimaryAction(title: "查看选集", systemImage: "list.bullet", compact: true) { onOpen(hero) }
+                } else {
+                    PrimaryAction(title: primaryTitle(for: hero), compact: true) { onPlay(hero) }
+                    SecondaryAction(title: "详情", systemImage: "info.circle") { onOpen(hero) }
+                }
+            }
+            .padding(.top, 2)
         }
-        return "播放"
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var placeholderCopy: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("我的影库")
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(K.text)
+            HStack(spacing: 8) {
+                if model.loading {
+                    ProgressView().tint(K.textMuted)
+                    Text("正在读取服务器…")
+                } else {
+                    Text(model.error == nil ? "服务器上还没有内容" : "无法连接服务器")
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(K.textMuted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: Content (opaque surface)
+
+    private func content(width: CGFloat, bottomInset: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 28) {
+            if !model.resume.isEmpty {
+                MediaRail(
+                    title: "继续观看",
+                    items: model.resume,
+                    shape: .landscape,
+                    width: width,
+                    imageURL: imageURL,
+                    onTap: playOrOpen
+                )
+            }
+
+            if !model.upNext.isEmpty {
+                MediaRail(
+                    title: "接下来观看",
+                    items: model.upNext,
+                    shape: .landscape,
+                    width: width,
+                    imageURL: imageURL,
+                    onTap: playOrOpen
+                )
+            }
+
+            ForEach(model.sections) { section in
+                PosterGridSection(
+                    section: section,
+                    width: width,
+                    imageURL: imageURL,
+                    onShowAll: section.view.map { view in { onShowAll(view) } },
+                    onTap: playOrOpen
+                )
+            }
+
+            if let error = model.error {
+                MessageCard(
+                    systemImage: "wifi.exclamationmark",
+                    title: "内容加载失败",
+                    message: error,
+                    actionTitle: "重试",
+                    action: onRetry
+                )
+                .padding(.horizontal, K.pagePadding)
+            }
+
+            if model.isEntirelyEmpty && !model.loading && model.error == nil {
+                MessageCard(
+                    systemImage: "rectangle.on.rectangle.slash",
+                    title: "服务器上还没有内容",
+                    message: "请先在 Jellyfin 中添加媒体库，然后下拉刷新。"
+                )
+                .padding(.horizontal, K.pagePadding)
+            }
+        }
+        .frame(width: width, alignment: .leading)
+        .padding(.top, 24)
+        .padding(.bottom, 32 + bottomInset)
+        .background(K.background)
     }
 
     // MARK: Chrome
 
-    private func chrome(width: CGFloat) -> some View {
+    private func chrome(width: CGFloat, topInset: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("KINETO")
@@ -232,19 +300,53 @@ struct HomeScreenView: View {
 
             Spacer(minLength: 0)
         }
+        .padding(.top, topInset)
         .background(alignment: .top) {
             LinearGradient(
-                colors: [K.background.opacity(0.90), K.background.opacity(0.45), .clear],
+                colors: [K.background.opacity(0.92), K.background.opacity(0.55), .clear],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 150)
-            .ignoresSafeArea(edges: .top)
+            .frame(height: topInset + 150)
             .allowsHitTesting(false)
         }
     }
 
-    // MARK: Routing
+    // MARK: Helpers
+
+    private var rotationKey: String {
+        model.heroes.map(\.id).joined(separator: ",")
+    }
+
+    private func rotateHero() async {
+        guard model.heroes.count > 1, !reduceMotion else { return }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(9))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.9)) {
+                heroIndex = (heroIndex + 1) % model.heroes.count
+            }
+        }
+    }
+
+    private func heroArtwork(_ item: JFItem) -> URL? {
+        if item.backdropTag != nil { return imageURL(item, .backdrop, 1600) }
+        return imageURL(item, .primary, 1000)
+    }
+
+    private func eyebrow(for item: JFItem) -> String {
+        if let position = item.userData?.playbackPositionTicks, position > 0 {
+            return "继续观看 · \(MediaFormat.clock(Double(position) / 1e7))"
+        }
+        return item.isSeries ? "剧集" : item.isMovie ? "电影" : "为你精选"
+    }
+
+    private func primaryTitle(for item: JFItem) -> String {
+        if let position = item.userData?.playbackPositionTicks, position > 0 {
+            return "继续播放"
+        }
+        return "播放"
+    }
 
     private func playOrOpen(_ item: JFItem) {
         if item.isSeries || item.isMovie || item.isSeason {
@@ -252,5 +354,23 @@ struct HomeScreenView: View {
         } else {
             onPlay(item)
         }
+    }
+}
+
+/// Small page indicator for the rotating hero.
+struct DotPager: View {
+    let count: Int
+    let index: Int
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<max(0, count), id: \.self) { i in
+                Capsule()
+                    .fill(i == index % max(1, count) ? Color.white : Color.white.opacity(0.35))
+                    .frame(width: i == index % max(1, count) ? 14 : 5, height: 5)
+                    .animation(.easeInOut(duration: 0.25), value: index)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

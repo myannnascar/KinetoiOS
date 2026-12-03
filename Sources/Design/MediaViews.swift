@@ -13,7 +13,7 @@ enum CardShape {
     var size: CGSize {
         switch self {
         case .portrait: return CGSize(width: 132, height: 198)
-        case .landscape: return CGSize(width: 248, height: 139)
+        case .landscape: return CGSize(width: 252, height: 142)
         }
     }
 }
@@ -42,6 +42,14 @@ enum MediaFormat {
             : String(format: "%d:%02d", minutes, secs)
     }
 
+    /// "20:39 / 24:29" — the badge on an in-progress card.
+    static func timeBadge(_ item: JFItem) -> String? {
+        guard let total = item.runTimeTicks, total > 0,
+              let position = item.userData?.playbackPositionTicks, position > 0
+        else { return nil }
+        return "\(clock(Double(position) / 1e7)) / \(clock(Double(total) / 1e7))"
+    }
+
     /// "S1 E4" — the server's own season/episode indexes, never renumbered.
     static func episodeCode(_ item: JFItem) -> String? {
         guard let episode = item.indexNumber else { return nil }
@@ -64,6 +72,17 @@ enum MediaFormat {
         return parts.joined(separator: " · ")
     }
 
+    /// Short pills under a hero title: rating, year, official rating, genre.
+    static func heroPills(_ item: JFItem) -> [String] {
+        var parts: [String] = []
+        if let rating = rating(item.communityRating) { parts.append("★ \(rating)") }
+        if let year = item.year { parts.append(year) }
+        if let official = item.officialRating, !official.isEmpty { parts.append(official) }
+        if let genre = item.genres?.first, !genre.isEmpty { parts.append(genre) }
+        if parts.isEmpty, let runtime = runtime(item.runTimeTicks) { parts.append(runtime) }
+        return parts
+    }
+
     static func progress(_ item: JFItem) -> Double {
         guard let total = item.runTimeTicks, total > 0,
               let position = item.userData?.playbackPositionTicks, position > 0
@@ -74,11 +93,12 @@ enum MediaFormat {
 
 // MARK: - Cards
 
-/// Poster / still card used by every rail on the home screen.
+/// Poster / still card used by every rail and grid on the home screen.
 struct MediaCard: View {
     let item: JFItem
     let shape: CardShape
     let url: URL?
+    var showsCaption: Bool = true
     let onTap: () -> Void
 
     private var size: CGSize { shape.size }
@@ -87,45 +107,64 @@ struct MediaCard: View {
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 8) {
-                ZStack(alignment: .bottomLeading) {
-                    Artwork(url: url)
-                        .frame(width: size.width, height: size.height)
+                artwork
 
-                    LinearGradient(
-                        colors: [.clear, Color.black.opacity(0.62)],
-                        startPoint: .center,
-                        endPoint: .bottom
-                    )
-
-                    if progress > 0 {
-                        ProgressLine(fraction: progress, height: 3)
-                            .padding(.horizontal, 8)
-                            .padding(.bottom, 8)
+                if showsCaption {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.shortTitle)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(K.text)
+                            .lineLimit(1)
+                        Text(caption)
+                            .font(.caption)
+                            .foregroundStyle(K.textMuted)
+                            .lineLimit(1)
                     }
+                    .frame(width: size.width, alignment: .leading)
                 }
-                .frame(width: size.width, height: size.height)
-                .clipShape(RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.shortTitle)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(K.text)
-                        .lineLimit(1)
-                    Text(caption)
-                        .font(.caption)
-                        .foregroundStyle(K.textMuted)
-                        .lineLimit(1)
-                }
-                .frame(width: size.width, alignment: .leading)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.displayTitle)
+    }
+
+    private var artwork: some View {
+        ZStack(alignment: .bottomLeading) {
+            Artwork(url: url)
+                .frame(width: size.width, height: size.height)
+
+            LinearGradient(
+                colors: [.clear, Color.black.opacity(0.55)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+
+            if let badge = MediaFormat.timeBadge(item), shape == .landscape {
+                Text(badge)
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .padding(8)
+            }
+
+            if progress > 0 {
+                VStack {
+                    Spacer(minLength: 0)
+                    ProgressLine(fraction: progress, height: 3)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 6)
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+        }
     }
 
     private var caption: String {
@@ -137,13 +176,64 @@ struct MediaCard: View {
     }
 }
 
+// MARK: - Poster tile (category grids)
+
+/// 2:3 poster with title, year and the server's episode count.
+struct PosterTile: View {
+    let item: JFItem
+    let url: URL?
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    Artwork(url: url)
+                        .aspectRatio(2 / 3, contentMode: .fill)
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: K.radiusTiny, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: K.radiusTiny, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+                        }
+
+                    if item.isSeries, let count = item.episodeCount, count > 0 {
+                        Text("\(count)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.22), in: Capsule())
+                            .padding(6)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.shortTitle)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(K.text)
+                        .lineLimit(1)
+                    Text(item.year ?? item.type)
+                        .font(.caption2)
+                        .foregroundStyle(K.textMuted)
+                        .lineLimit(1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.displayTitle)
+    }
+}
+
 // MARK: - Rails
 
-/// Horizontal rail. The scroll view is hard-locked to the screen width so a row
-/// of cards can never widen the page (that is what pushed the UI off-screen).
+/// Horizontal rail. The scroll view is hard-locked to the page width so a row of
+/// cards can never widen the page (that is what pushed the UI off-screen).
 struct MediaRail: View {
     let title: String
     var subtitle: String?
+    var count: Int? = nil
     let items: [JFItem]
     let shape: CardShape
     let width: CGFloat
@@ -153,8 +243,13 @@ struct MediaRail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeading(title: title, subtitle: subtitle, actionTitle: onShowAll == nil ? nil : "全部", action: onShowAll)
-                .padding(.horizontal, K.pagePadding)
+            SectionHeading(
+                title: title,
+                subtitle: subtitle,
+                count: onShowAll == nil ? nil : count,
+                action: onShowAll
+            )
+            .padding(.horizontal, K.pagePadding)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: K.railSpacing) {
@@ -172,6 +267,7 @@ struct MediaRail: View {
             }
             .frame(width: width)
         }
+        .frame(width: width, alignment: .leading)
     }
 
     private var artworkKind: ArtworkKind {
@@ -179,7 +275,45 @@ struct MediaRail: View {
     }
 
     private var imageWidth: Int {
-        shape == .portrait ? 420 : 640
+        shape == .portrait ? 420 : 720
+    }
+}
+
+// MARK: - Category grid section
+
+/// One server category rendered as a poster grid, capped so the home page stays
+/// scannable; the trailing "count ›" opens the full library.
+struct PosterGridSection: View {
+    let section: HomeSection
+    let width: CGFloat
+    let imageURL: (JFItem, ArtworkKind, Int) -> URL?
+    var onShowAll: (() -> Void)?
+    let onTap: (JFItem) -> Void
+
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 10, alignment: .top)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeading(
+                title: section.title,
+                subtitle: section.subtitle,
+                count: section.totalCount,
+                action: onShowAll
+            )
+            .padding(.horizontal, K.pagePadding)
+
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                ForEach(section.items) { item in
+                    PosterTile(
+                        item: item,
+                        url: imageURL(item, .primary, 360),
+                        onTap: { onTap(item) }
+                    )
+                }
+            }
+            .padding(.horizontal, K.pagePadding)
+        }
+        .frame(width: width, alignment: .leading)
     }
 }
 
