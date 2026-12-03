@@ -85,6 +85,10 @@ struct JFItem: Codable, Sendable {
     let id: String
     let name: String
     let seriesName: String?
+    /// Server ids used to look up the episode list for previous/next and for
+    /// resolving a resume point back to the series that owns the backdrop.
+    let seriesId: String?
+    let seasonId: String?
     let type: String
     let collectionType: String?
     let runTimeTicks: Int64?
@@ -114,6 +118,8 @@ struct JFItem: Codable, Sendable {
         case id = "Id"
         case name = "Name"
         case seriesName = "SeriesName"
+        case seriesId = "SeriesId"
+        case seasonId = "SeasonId"
         case type = "Type"
         case collectionType = "CollectionType"
         case runTimeTicks = "RunTimeTicks"

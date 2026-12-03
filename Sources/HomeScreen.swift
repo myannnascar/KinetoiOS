@@ -13,10 +13,21 @@ struct HomeSection: Identifiable, Codable {
     var view: JFLibraryView?
 }
 
+/// A featured title on the home hero. `item` is always a top-level series or
+/// movie, because the hero paints that title's own wide backdrop — an episode
+/// still would be the wrong artwork (and the wrong copy). `resume` carries the
+/// server's in-progress episode when there is one, so the primary action can
+/// read "继续 S1 E4".
+struct HeroItem: Identifiable, Codable {
+    var item: JFItem
+    var resume: JFItem?
+
+    var id: String { item.id }
+}
+
 struct HomeModel {
-    /// Rotating hero candidates (server artwork only); the first is the resume
-    /// item when the server has one.
-    var heroes: [JFItem] = []
+    /// Rotating hero candidates (server artwork only).
+    var heroes: [HeroItem] = []
     var resume: [JFItem] = []
     var upNext: [JFItem] = []
     var sections: [HomeSection] = []
@@ -36,11 +47,13 @@ struct HomeModel {
 struct HomeScreenView: View {
     let model: HomeModel
     let imageURL: (JFItem, ArtworkKind, Int) -> URL?
+    var accountName: String = ""
+    var serverName: String = ""
     var onPlay: (JFItem) -> Void = { _ in }
     var onOpen: (JFItem) -> Void = { _ in }
     var onShowAll: (JFLibraryView) -> Void = { _ in }
     var onSearch: () -> Void = {}
-    var onProfile: () -> Void = {}
+    var onSignOut: () -> Void = {}
     var onRetry: () -> Void = {}
     var onRefresh: () async -> Void = {}
 
@@ -75,7 +88,7 @@ struct HomeScreenView: View {
         .onAppear { appeared = true }
     }
 
-    private var currentHero: JFItem? {
+    private var currentHero: HeroItem? {
         guard !model.heroes.isEmpty else { return nil }
         return model.heroes[heroIndex % model.heroes.count]
     }
@@ -131,8 +144,8 @@ struct HomeScreenView: View {
     private func artworkLayer(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
             K.backgroundSoft
-            ForEach(Array(model.heroes.enumerated()), id: \.element.id) { index, item in
-                Artwork(url: heroArtwork(item), contentMode: .fill)
+            ForEach(Array(model.heroes.enumerated()), id: \.element.id) { index, hero in
+                Artwork(url: heroBackdrop(hero), contentMode: .fill)
                     .frame(width: width, height: height)
                     .clipped()
                     .opacity(index == heroIndex % max(1, model.heroes.count) ? 1 : 0)
@@ -142,21 +155,22 @@ struct HomeScreenView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.85), value: heroIndex)
     }
 
-    private func heroCopy(_ hero: JFItem) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func heroCopy(_ hero: HeroItem) -> some View {
+        let item = hero.item
+        return VStack(alignment: .leading, spacing: 10) {
             Text(eyebrow(for: hero))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(K.accent)
                 .kerning(0.4)
 
-            Text(hero.shortTitle)
+            Text(item.shortTitle)
                 .font(.largeTitle.weight(.bold))
                 .foregroundStyle(K.text)
                 .lineLimit(2)
                 .minimumScaleFactor(0.7)
                 .shadow(color: .black.opacity(0.45), radius: 12, y: 3)
 
-            let pills = MediaFormat.heroPills(hero)
+            let pills = MediaFormat.heroPills(item)
             if !pills.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(pills, id: \.self) { pill in
@@ -171,7 +185,7 @@ struct HomeScreenView: View {
                 }
             }
 
-            if let overview = hero.overview, !overview.isEmpty {
+            if let overview = item.overview, !overview.isEmpty {
                 Text(overview)
                     .font(.footnote)
                     .foregroundStyle(K.text.opacity(0.78))
@@ -180,16 +194,28 @@ struct HomeScreenView: View {
             }
 
             HStack(spacing: 10) {
-                if hero.isSeries {
-                    PrimaryAction(title: "查看选集", systemImage: "list.bullet", compact: true) { onOpen(hero) }
-                } else {
-                    PrimaryAction(title: primaryTitle(for: hero), compact: true) { onPlay(hero) }
-                    SecondaryAction(title: "详情", systemImage: "info.circle") { onOpen(hero) }
-                }
+                primaryAction(for: hero)
+                SecondaryAction(title: "详情", systemImage: "info.circle") { onOpen(item) }
             }
             .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func primaryAction(for hero: HeroItem) -> some View {
+        if let episode = hero.resume {
+            PrimaryAction(title: resumeTitle(episode)) { onPlay(episode) }
+        } else if hero.item.isSeries {
+            PrimaryAction(title: "查看选集", systemImage: "list.bullet") { onOpen(hero.item) }
+        } else {
+            PrimaryAction(title: "播放", systemImage: "play.fill") { onPlay(hero.item) }
+        }
+    }
+
+    private func resumeTitle(_ episode: JFItem) -> String {
+        if let code = MediaFormat.episodeCode(episode) { return "继续 \(code)" }
+        return "继续播放"
     }
 
     private var placeholderCopy: some View {
@@ -288,16 +314,7 @@ struct HomeScreenView: View {
 
                 IconButton(system: "magnifyingglass", label: "搜索", action: onSearch)
 
-                Button(action: onProfile) {
-                    Image(systemName: "person.crop.circle")
-                        .font(.system(size: 18, weight: .regular))
-                        .foregroundStyle(K.text)
-                        .frame(width: 44, height: 44)
-                        .background(Circle().fill(.ultraThinMaterial))
-                        .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("账号")
+                accountMenu
             }
             .padding(.horizontal, K.pagePadding)
             .frame(height: 52)
@@ -314,6 +331,34 @@ struct HomeScreenView: View {
             .frame(height: topInset + 150)
             .allowsHitTesting(false)
         }
+    }
+
+    /// An account menu, not a centred dialog: HIG `menus.md` describes a menu as
+    /// the control that reveals its options, so this opens attached to the
+    /// avatar in the top-right corner and never covers the screen.
+    private var accountMenu: some View {
+        Menu {
+            if !accountName.isEmpty {
+                Text(accountName)
+            }
+            if !serverName.isEmpty {
+                Text(serverName)
+            }
+            Divider()
+            Button("退出登录", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                onSignOut()
+            }
+        } label: {
+            Image(systemName: "person.crop.circle")
+                .font(.system(size: 18, weight: .regular))
+                .foregroundStyle(K.text)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                .contentShape(Circle())
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("账号")
     }
 
     // MARK: Helpers
@@ -333,23 +378,21 @@ struct HomeScreenView: View {
         }
     }
 
-    private func heroArtwork(_ item: JFItem) -> URL? {
-        if item.backdropTag != nil { return imageURL(item, .backdrop, 1600) }
-        return imageURL(item, .primary, 1000)
+    /// Hero artwork is the title's own wide backdrop at full screen width, so a
+    /// tablet-sized screen still gets a sharp image.
+    private func heroBackdrop(_ hero: HeroItem) -> URL? {
+        if hero.item.backdropTag != nil { return imageURL(hero.item, .backdrop, 1920) }
+        return imageURL(hero.item, .primary, 1200)
     }
 
-    private func eyebrow(for item: JFItem) -> String {
-        if let position = item.userData?.playbackPositionTicks, position > 0 {
-            return "继续观看 · \(MediaFormat.clock(Double(position) / 1e7))"
+    private func eyebrow(for hero: HeroItem) -> String {
+        if let episode = hero.resume {
+            let code = MediaFormat.episodeCode(episode).map { " · \($0)" } ?? ""
+            return "继续观看\(code)"
         }
-        return item.isSeries ? "剧集" : item.isMovie ? "电影" : "为你精选"
-    }
-
-    private func primaryTitle(for item: JFItem) -> String {
-        if let position = item.userData?.playbackPositionTicks, position > 0 {
-            return "继续播放"
-        }
-        return "播放"
+        if hero.item.isSeries { return "剧集" }
+        if hero.item.isMovie { return "电影" }
+        return "为你精选"
     }
 
     private func playOrOpen(_ item: JFItem) {

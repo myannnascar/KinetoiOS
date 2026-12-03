@@ -1,297 +1,832 @@
 import SwiftUI
 import MPVUI
 
-/// Full-screen player. The video surface stays untouched (official MPVUI view);
-/// the chrome is a thin monochrome layer: title + close/rotate on top, one
-/// bottom block with the server's technical line, a hairline seek bar and the
-/// transport buttons.
+#if os(iOS)
+import UIKit
+#endif
+
+/// Full-screen player.
 ///
-/// Track pickers are plain `.sheet` lists rather than `Menu`s: a `Menu`'s content
-/// is rebuilt on every state tick (the playback pump runs at 2 Hz), which made
-/// the popup flicker and its scroll unusable.
+/// Layout follows the reference clients and HIG `playing-video.md` ("If your app
+/// truly requires a custom video player, reference the behavior and interface of
+/// the system video player"): a thin monochrome chrome, one bottom block, and
+/// option pickers that slide in from the trailing edge instead of taking over
+/// the whole screen — `playing-video.md` also asks that metadata "doesn't
+/// obscure media playback".
 struct PlayerView: View {
     let item: JFItem
     let client: JFClient
+
     @StateObject private var controller = PlaybackController()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Remembered between sessions (user request: rate persists).
+    @AppStorage("player.rate") private var savedRate: Double = 1
+    @AppStorage("player.subtitleSize") private var subtitleSize: Double = 20
+
+    @State private var current: JFItem
+    @State private var siblings: [JFItem] = []
+    @State private var loading = true
     @State private var showControls = true
-    @State private var landscape = false
+    @State private var landscape = true
     @State private var hideTask: Task<Void, Never>?
     @State private var seeking = false
     @State private var seekTarget: Double = 0
-    @State private var subtitleSize: CGFloat = 20
-    @State private var showDiagnostics = false
+    @State private var panel: PlayerPanel?
     @State private var techLine = ""
-    @State private var sheet: PlayerSheet?
-    @State private var subtitleSnapshot: [SubtitleOption] = []
-    @State private var subtitleSelectedKey = "off"
-    @State private var audioSnapshot: [MPVMediaTrack] = []
+    @State private var rateApplied = false
+    @State private var showDiagnostics = false
+
+    @State private var subtitleOptions: [SubtitleOption] = []
+    @State private var selectedSubtitleKey = "off"
+    @State private var audioOptions: [MPVMediaTrack] = []
+
+    @State private var hud: PlayerHUD?
+    @State private var hudTask: Task<Void, Never>?
+    /// Manual double-tap detection: two taps are compared by time and position,
+    /// which is deterministic, unlike relying on gesture-priority between a
+    /// count-2 and a count-1 tap recogniser.
+    @State private var lastTapAt: Date?
+    @State private var lastTapX: CGFloat = 0
+    @State private var pendingTap: Task<Void, Never>?
+    @State private var dragKind: DragKind?
+    @State private var dragStart: Double = 0
+    @State private var boostBase: Double?
+    @State private var boostReleasedAt: Date?
+
+    @State private var countdown: Int?
+    @State private var countdownTask: Task<Void, Never>?
+    @State private var seriesFinished = false
+
+    init(item: JFItem, client: JFClient) {
+        self.item = item
+        self.client = client
+        _current = State(initialValue: item)
+    }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+        GeometryReader { geo in
+            let size = geo.size
+            ZStack {
+                Color.black
 
-            MPVVideoPlayer(player: controller.player)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture { toggleControls() }
+                MPVVideoPlayer(player: controller.player)
 
-            if !controller.ready && controller.errorMessage == nil {
-                HStack(spacing: 8) {
-                    ProgressView().tint(.white)
-                    Text("正在载入…")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.7))
+                gestureLayer(size: size)
+
+                subtitleLayer
+
+                if let hud {
+                    hudView(hud)
+                        .transition(.opacity)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Capsule().fill(.ultraThinMaterial))
-                .allowsHitTesting(false)
-            }
 
-            if !controller.subtitleText.isEmpty {
-                VStack {
-                    Spacer(minLength: 0)
-                    Text(controller.subtitleText)
-                        .font(.system(size: subtitleSize, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, showControls ? (landscape ? 150 : 190) : 56)
-                        .shadow(color: .black.opacity(0.9), radius: 4, y: 2)
+                if showControls {
+                    scrim
+                    controlsLayer(width: size.width, height: size.height)
                 }
-                .allowsHitTesting(false)
-            }
 
-            if showControls {
-                scrim
-                VStack(spacing: 0) {
-                    topBar
-                    if let message = controller.errorMessage {
-                        Text(message)
-                            .font(.caption2)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.red.opacity(0.7), in: Capsule())
-                            .padding(.top, 10)
-                            .allowsHitTesting(false)
-                    }
-                    Spacer(minLength: 0)
-                    bottomBar
+                if let panel {
+                    panelLayer(panel, width: size.width)
                 }
-                .transition(.opacity)
+
+                if countdown != nil || seriesFinished {
+                    upNextPill
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, Screen.topInset + 64)
+                }
+
+                if needsLoadingPill {
+                    loadingPill
+                }
+
+                if let message = controller.errorMessage {
+                    errorPill(message)
+                }
             }
+            .frame(width: size.width, height: size.height)
         }
+        .ignoresSafeArea()
         #if os(iOS)
         .statusBarHidden(true)
         #endif
-        .task { await start() }
+        .task { await begin() }
+        .onChange(of: controller.ready) { _, ready in
+            guard ready, !rateApplied else { return }
+            rateApplied = true
+            controller.setRate(savedRate)
+        }
+        .onChange(of: controller.finished) { _, done in
+            if done { scheduleNextEpisode() }
+        }
         .onDisappear {
             hideTask?.cancel()
+            hudTask?.cancel()
+            pendingTap?.cancel()
+            countdownTask?.cancel()
             OrientationController.unlock()
             controller.stop()
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showControls)
-        .sheet(item: $sheet) { which in
-            switch which {
-            case .subtitles:
-                SubtitlePicker(
-                    options: subtitleSnapshot,
-                    selectedKey: subtitleSelectedKey,
-                    size: $subtitleSize,
-                    onPick: apply
-                )
-            case .settings:
-                SettingsPicker(
-                    rate: controller.playbackRate,
-                    volume: controller.volume,
-                    isMuted: controller.isMuted,
-                    audioTracks: audioSnapshot,
-                    onRate: { controller.setRate($0) },
-                    onVolume: { controller.setVolume($0) },
-                    onMute: { controller.toggleMute() },
-                    onAudio: { controller.player.selectTrack($0) },
-                    showDiagnostics: $showDiagnostics
-                )
-            }
-        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: panel)
     }
 
-    // MARK: - Scrim
+    // MARK: - Video layer
+
+    private var needsLoadingPill: Bool {
+        controller.errorMessage == nil
+            && !controller.finished
+            && (loading || !controller.ready)
+    }
+
+    private var subtitleLayer: some View {
+        VStack {
+            Spacer(minLength: 0)
+            if !controller.subtitleText.isEmpty {
+                Text(controller.subtitleText)
+                    .font(.system(size: subtitleSize, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.horizontal, 24)
+                    .shadow(color: .black.opacity(0.9), radius: 4, y: 2)
+            }
+        }
+        .padding(.bottom, subtitleBottomMargin)
+        .allowsHitTesting(false)
+    }
+
+    /// Keeps subtitles clear of the control block when it is visible.
+    private var subtitleBottomMargin: CGFloat {
+        guard showControls else { return 30 }
+        return landscape ? 128 : 152
+    }
 
     private var scrim: some View {
         VStack(spacing: 0) {
-            LinearGradient(colors: [Color.black.opacity(0.78), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: 150)
+            LinearGradient(colors: [Color.black.opacity(0.72), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 132)
             Spacer(minLength: 0)
-            LinearGradient(colors: [.clear, Color.black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 240)
+            LinearGradient(colors: [.clear, Color.black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 230)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }
 
-    // MARK: - Top
+    // MARK: - Controls
+
+    private func controlsLayer(width: CGFloat, height: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            topBar
+            statusLine
+            Spacer(minLength: 0)
+            if panel == nil {
+                bottomBar
+            }
+        }
+    }
 
     private var topBar: some View {
-        ZStack {
+        HStack(spacing: 4) {
+            barButton("xmark", label: "关闭") { dismiss() }
+
+            Spacer(minLength: 8)
+
             Text(headerTitle)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.92))
                 .lineLimit(1)
-                .padding(.horizontal, 130)
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
 
-            HStack(spacing: 4) {
-                barButton("xmark", label: "关闭") { dismiss() }
-                Spacer(minLength: 0)
-                barButton(landscape ? "rectangle.portrait" : "rectangle", label: "切换横竖屏") { toggleOrientation() }
-                barButton("slider.horizontal.3", label: "设置") { openSettings() }
-            }
+            Spacer(minLength: 8)
+
+            barButton(landscape ? "rectangle.portrait" : "rectangle", label: "切换横竖屏") { toggleOrientation() }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
+        .padding(.horizontal, 8)
+        .padding(.top, Screen.topInset)
+        .frame(height: 44 + Screen.topInset)
     }
 
-    private func barButton(_ system: String, label: String, action: @escaping () -> Void) -> some View {
+    /// "HEVC · 1920×1080 · 60FPS · 硬解 VideoToolbox" — codec facts from the
+    /// server, decode path from mpv (`playbackDiagnostics`), never guessed.
+    private var statusLine: some View {
+        let parts = [techLine, controller.decoderLine].compactMap { $0 }.filter { !$0.isEmpty }
+        return HStack {
+            Text(parts.isEmpty ? "直接播放" : parts.joined(separator: " · "))
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.6))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 18)
+        .allowsHitTesting(false)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                chip("字幕", "captions.bubble") { open(.subtitles) }
+                chip("音轨", "waveform") { open(.audio) }
+                chip(rateLabel(controller.playbackRate), "gauge.with.dots.needle.67percent") { open(.speed) }
+                chip(nil, "slider.horizontal.3") { open(.settings) }
+            }
+
+            seekRow
+
+            transportRow
+
+            if showDiagnostics {
+                Text(controller.statusText)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, max(10, Screen.bottomInset + 4))
+    }
+
+    private func chip(_ title: String?, _ system: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            barIcon(system)
+            HStack(spacing: 5) {
+                Image(systemName: system)
+                    .font(.system(size: 12.5, weight: .medium))
+                if let title {
+                    Text(title)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(.white.opacity(0.92))
+            .padding(.horizontal, 11)
+            .frame(height: 32)
+            .background(Capsule().fill(Color.white.opacity(0.12)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title ?? "设置")
+    }
+
+    private var seekRow: some View {
+        HStack(spacing: 10) {
+            Text(timeLabel(displayPosition))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.78))
+                .frame(width: 44, alignment: .leading)
+
+            SeekBar(
+                fraction: controller.duration > 0 ? displayPosition / controller.duration : 0,
+                onScrub: { value in
+                    seeking = true
+                    seekTarget = value * controller.duration
+                },
+                onCommit: { value in
+                    controller.seek(to: value * controller.duration)
+                    seeking = false
+                    scheduleHide()
+                }
+            )
+            .disabled(controller.duration <= 0)
+
+            Text(timeLabel(controller.duration))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.78))
+                .frame(width: 52, alignment: .trailing)
+        }
+    }
+
+    private var transportRow: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+
+            episodeButton(previousEpisode, system: "backward.end.fill", label: "上一集") {
+                if let previousEpisode { play(previousEpisode) }
+            }
+
+            transport("gobackward.10", label: "快退 10 秒") { controller.skip(by: -10) }
+
+            Button { controller.togglePlayback(); scheduleHide() } label: {
+                Image(systemName: controller.isPaused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 23, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 64, height: 50)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(controller.isPaused ? "播放" : "暂停")
+
+            transport("goforward.10", label: "快进 10 秒") { controller.skip(by: 10) }
+
+            episodeButton(nextEpisode, system: "forward.end.fill", label: "下一集") {
+                if let nextEpisode { play(nextEpisode) }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(height: 50)
+    }
+
+    private func transport(_ system: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: 22, weight: .regular))
+                .foregroundStyle(.white)
+                .frame(width: 62, height: 50)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
-    private func barIcon(_ system: String) -> some View {
-        Image(systemName: system)
-            .font(.system(size: 17, weight: .medium))
-            .foregroundStyle(.white)
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
+    private func episodeButton(
+        _ target: JFItem?,
+        system: String,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: 18, weight: .regular))
+                .foregroundStyle(.white.opacity(target == nil ? 0.3 : 0.9))
+                .frame(width: 52, height: 50)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(target == nil)
+        .accessibilityLabel(label)
     }
+
+    private func barButton(_ system: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    // MARK: - HUD / pills
+
+    private func hudView(_ hud: PlayerHUD) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: hud.icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 22)
+
+            if let text = hud.text {
+                Text(text)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 44, alignment: .leading)
+            } else {
+                ProgressLine(fraction: hud.value / 100, color: .white, height: 4)
+                    .frame(width: 120)
+                Text("\(Int(hud.value))%")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 38, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+        .background(Color.black.opacity(0.62), in: Capsule())
+        .overlay { Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5) }
+        .allowsHitTesting(false)
+    }
+
+    private var loadingPill: some View {
+        HStack(spacing: 8) {
+            ProgressView().tint(.white)
+            Text("正在载入…")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.75))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.black.opacity(0.55), in: Capsule())
+        .allowsHitTesting(false)
+    }
+
+    private func errorPill(_ message: String) -> some View {
+        Text(message)
+            .font(.caption2)
+            .foregroundStyle(.white)
+            .lineLimit(3)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Color.red.opacity(0.72), in: Capsule())
+            .padding(.horizontal, 24)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, 140)
+            .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var upNextPill: some View {
+        HStack(spacing: 12) {
+            if let remaining = countdown {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("即将播放下一集")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                    HStack(spacing: 6) {
+                        if let nextEpisode {
+                            Text(nextEpisode.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        Text("\(remaining)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(K.accent)
+                    }
+                }
+
+                Button("立即播放") {
+                    countdownTask?.cancel()
+                    countdown = nil
+                    if let nextEpisode { play(nextEpisode) }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(K.background)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(Capsule().fill(Color.white))
+
+                Button("取消") {
+                    countdownTask?.cancel()
+                    countdown = nil
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.white.opacity(0.7))
+            } else {
+                Text("本集已播完")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Button("关闭") { seriesFinished = false }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .padding(.vertical, 8)
+        .background(Color.black.opacity(0.68), in: Capsule())
+        .overlay { Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5) }
+    }
+
+    // MARK: - Panels
+
+    private func panelLayer(_ kind: PlayerPanel, width: CGFloat) -> some View {
+        let panelWidth = landscape ? min(380, width * 0.46) : min(width - 20, 420)
+
+        return ZStack(alignment: .trailing) {
+            Color.black.opacity(0.22)
+                .contentShape(Rectangle())
+                .onTapGesture { closePanel() }
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text(kind.title)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 0)
+                    Button { closePanel() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭")
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 6)
+                .frame(height: 52)
+                .padding(.top, Screen.topInset)
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(height: 0.5)
+
+                ScrollView(showsIndicators: false) {
+                    panelBody(kind)
+                        .padding(.bottom, Screen.bottomInset + 16)
+                }
+            }
+            .frame(width: panelWidth)
+            .frame(maxHeight: .infinity)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(width: 0.5)
+            }
+            .transition(.move(edge: .trailing))
+        }
+    }
+
+    @ViewBuilder
+    private func panelBody(_ kind: PlayerPanel) -> some View {
+        switch kind {
+        case .subtitles:
+            VStack(spacing: 0) {
+                ForEach(subtitleOptions) { option in
+                    PanelRow(
+                        title: option.title,
+                        detail: option.detail,
+                        badge: option.badge,
+                        selected: option.id == selectedSubtitleKey
+                    ) {
+                        apply(option)
+                    }
+                    PanelDivider()
+                }
+                subtitleSizeControl
+            }
+
+        case .audio:
+            if audioOptions.isEmpty {
+                PanelEmpty(text: "这条视频只有一条音轨")
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(audioOptions, id: \.mpvID) { track in
+                        PanelRow(
+                            title: track.displayLabel,
+                            detail: nil,
+                            badge: track.codec?.uppercased(),
+                            selected: track.isSelected
+                        ) {
+                            controller.player.selectTrack(track.id)
+                        }
+                        PanelDivider()
+                    }
+                }
+            }
+
+        case .speed:
+            VStack(spacing: 0) {
+                ForEach(Self.rates, id: \.self) { value in
+                    PanelRow(
+                        title: rateLabel(value),
+                        detail: value == 1 ? "默认速度" : nil,
+                        badge: nil,
+                        selected: abs(controller.playbackRate - value) < 0.01
+                    ) {
+                        applyRate(value)
+                    }
+                    PanelDivider()
+                }
+            }
+
+        case .settings:
+            VStack(alignment: .leading, spacing: 0) {
+                Toggle(isOn: $showDiagnostics) {
+                    Text("显示诊断信息")
+                        .font(.subheadline)
+                        .foregroundStyle(.white)
+                }
+                .tint(K.accent)
+                .padding(.horizontal, 16)
+                .frame(height: 52)
+
+                PanelDivider()
+
+                Text("更多选项会在这里逐步加入。")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.5))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+
+                Text("KinetoiOS \(JFClient.clientVersion)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.4))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+            }
+        }
+    }
+
+    private var subtitleSizeControl: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Text("小")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.5))
+                Slider(value: $subtitleSize, in: 14...34, step: 2)
+                    .tint(K.accent)
+                Text("大")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+
+            Text("字幕大小")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.45))
+                .padding(.horizontal, 16)
+        }
+        .padding(.top, 6)
+    }
+
+    // MARK: - Gestures
+
+    private func gestureLayer(size: CGSize) -> some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(
+                SpatialTapGesture(count: 1).onEnded { value in
+                    handleTap(at: value.location, size: size)
+                }
+            )
+            .simultaneousGesture(verticalDrag(size: size))
+            .onLongPressGesture(minimumDuration: 0.4, maximumDistance: 24) {
+                // Boost is driven by the pressing state, not by the long-press
+                // completion, so releasing restores the previous rate instantly.
+            } onPressingChanged: { pressing in
+                pressing ? beginBoost() : endBoost()
+            }
+    }
+
+    /// One tap toggles the chrome, two taps seek ±10s on the tapped side.
+    private func handleTap(at location: CGPoint, size: CGSize) {
+        guard !tapIsFromBoostRelease() else { return }
+        let now = Date()
+        if let last = lastTapAt, now.timeIntervalSince(last) < 0.32, abs(lastTapX - location.x) < 70 {
+            pendingTap?.cancel()
+            pendingTap = nil
+            lastTapAt = nil
+            skip(seconds: location.x < size.width / 2 ? -10 : 10)
+            return
+        }
+        lastTapAt = now
+        lastTapX = location.x
+        pendingTap?.cancel()
+        pendingTap = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled else { return }
+            toggleControls()
+        }
+    }
+
+    private func verticalDrag(size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 18)
+            .onChanged { value in
+                let dy = value.translation.height
+                guard abs(dy) > abs(value.translation.width) * 1.2 else { return }
+                if dragKind == nil {
+                    let leftSide = value.startLocation.x < size.width / 2
+                    dragKind = leftSide ? .brightness : .volume
+                    dragStart = leftSide ? Double(Brightness.value) * 100 : controller.volume
+                    hideTask?.cancel()
+                }
+                let delta = -Double(dy) / Double(max(1, size.height)) * 100
+                let next = min(100, max(0, dragStart + delta))
+                switch dragKind {
+                case .brightness:
+                    Brightness.value = CGFloat(next / 100)
+                    hud = PlayerHUD(icon: "sun.max.fill", value: next, text: nil)
+                case .volume:
+                    controller.setVolume(next)
+                    hud = PlayerHUD(icon: next <= 0.5 ? "speaker.slash.fill" : "speaker.wave.2.fill", value: next, text: nil)
+                case .none:
+                    break
+                }
+            }
+            .onEnded { _ in
+                dragKind = nil
+                dismissHUDAfter(0.7)
+            }
+    }
+
+    private func skip(seconds: Double) {
+        controller.skip(by: seconds)
+        hud = PlayerHUD(
+            icon: seconds < 0 ? "gobackward.10" : "goforward.10",
+            value: 0,
+            text: seconds < 0 ? "-10 秒" : "+10 秒"
+        )
+        dismissHUDAfter(0.6)
+    }
+
+    private func beginBoost() {
+        guard boostBase == nil else { return }
+        boostBase = controller.playbackRate
+        controller.setRate(3)
+        hud = PlayerHUD(icon: "forward.fill", value: 0, text: "3× 倍速")
+    }
+
+    private func endBoost() {
+        guard let base = boostBase else { return }
+        boostBase = nil
+        boostReleasedAt = Date()
+        controller.setRate(base)
+        dismissHUDAfter(0.2)
+    }
+
+    /// Releasing a long press can also read as a tap; ignore taps for a moment
+    /// so boosting never toggles the chrome.
+    private func tapIsFromBoostRelease() -> Bool {
+        guard let end = boostReleasedAt else { return false }
+        return Date().timeIntervalSince(end) < 0.45
+    }
+
+    private func dismissHUDAfter(_ seconds: Double) {
+        hudTask?.cancel()
+        hudTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+            guard !Task.isCancelled else { return }
+            hud = nil
+        }
+    }
+
+    // MARK: - Behaviour
 
     private var headerTitle: String {
-        if item.isEpisode {
-            let code = MediaFormat.episodeCode(item).map { " · \($0)" } ?? ""
-            return (item.seriesName ?? item.name) + code
+        if current.isEpisode {
+            let code = MediaFormat.episodeCode(current).map { " · \($0)" } ?? ""
+            return (current.seriesName ?? current.name) + code
         }
-        return item.name
+        return current.name
     }
 
-    // MARK: - Bottom
+    private var previousEpisode: JFItem? {
+        guard let index = siblingIndex, index > 0 else { return nil }
+        return siblings[index - 1]
+    }
 
-    private var bottomBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(techLine.isEmpty ? "直接播放" : techLine)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.62))
-                    .lineLimit(1)
+    private var nextEpisode: JFItem? {
+        guard let index = siblingIndex, index + 1 < siblings.count else { return nil }
+        return siblings[index + 1]
+    }
 
-                Spacer(minLength: 8)
-
-                barButton("captions.bubble", label: "字幕") { openSubtitles() }
-            }
-            .frame(height: 40)
-
-            HStack(spacing: 12) {
-                Text(timeLabel(displayPosition))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.8))
-                    .frame(width: 44, alignment: .leading)
-
-                SeekBar(
-                    fraction: controller.duration > 0 ? displayPosition / controller.duration : 0,
-                    onScrub: { value in
-                        seeking = true
-                        seekTarget = value * controller.duration
-                    },
-                    onCommit: { value in
-                        controller.seek(to: value * controller.duration)
-                        seeking = false
-                    }
-                )
-                .disabled(controller.duration <= 0)
-
-                Text(timeLabel(controller.duration))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.8))
-                    .frame(width: 52, alignment: .trailing)
-            }
-
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                transport("gobackward.10", label: "快退 10 秒") { controller.skip(by: -10) }
-                Button { controller.togglePlayback() } label: {
-                    Image(systemName: controller.isPaused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 64, height: 52)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(controller.isPaused ? "播放" : "暂停")
-                transport("goforward.10", label: "快进 10 秒") { controller.skip(by: 10) }
-                Spacer(minLength: 0)
-            }
-            .frame(height: 56)
-
-            if showDiagnostics {
-                Text(controller.statusText)
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .textSelection(.enabled)
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 14)
+    private var siblingIndex: Int? {
+        siblings.firstIndex { $0.id == current.id }
     }
 
     private var displayPosition: Double {
         seeking ? seekTarget : controller.position
     }
 
-    private func transport(_ system: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 24, weight: .regular))
-                .foregroundStyle(.white)
-                .frame(width: 72, height: 52)
-                .contentShape(Rectangle())
+    private func toggleControls() {
+        guard panel == nil else { closePanel(); return }
+        showControls.toggle()
+        hideTask?.cancel()
+        if showControls { scheduleHide() }
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        guard panel == nil else { return }
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                showControls = false
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
-    private func timeLabel(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds > 0 else { return "0:00" }
-        let total = Int(seconds)
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let secs = total % 60
-        return hours > 0
-            ? String(format: "%d:%02d:%02d", hours, minutes, secs)
-            : String(format: "%d:%02d", minutes, secs)
+    private func toggleOrientation() {
+        landscape.toggle()
+        OrientationController.lock(landscape ? .landscapeRight : .portrait)
+        scheduleHide()
     }
 
-    // MARK: - Pickers
-
-    private func openSubtitles() {
-        subtitleSnapshot = makeSubtitleOptions()
-        subtitleSelectedKey = currentSubtitleKey
+    private func open(_ kind: PlayerPanel) {
         hideTask?.cancel()
-        sheet = .subtitles
+        showControls = true
+        switch kind {
+        case .subtitles:
+            subtitleOptions = makeSubtitleOptions()
+            selectedSubtitleKey = currentSubtitleKey
+        case .audio:
+            audioOptions = controller.audioTracks
+        default:
+            break
+        }
+        panel = kind
     }
 
-    private func openSettings() {
-        audioSnapshot = controller.audioTracks
-        hideTask?.cancel()
-        sheet = .settings
+    private func closePanel() {
+        panel = nil
+        scheduleHide()
     }
 
     private func apply(_ option: SubtitleOption) {
@@ -303,7 +838,26 @@ struct PlayerView: View {
         case .external:
             if let stream = option.stream { controller.loadExternalSubtitle(stream) }
         }
+        selectedSubtitleKey = option.id
     }
+
+    private func applyRate(_ rate: Double) {
+        controller.setRate(rate)
+        savedRate = rate
+        hud = PlayerHUD(icon: "gauge.with.dots.needle.67percent", value: 0, text: rateLabel(rate))
+        dismissHUDAfter(0.6)
+        scheduleHide()
+    }
+
+    private func rateLabel(_ value: Double) -> String {
+        value == 1 ? "1.0×" : String(format: "%g×", value)
+    }
+
+    private func timeLabel(_ seconds: Double) -> String {
+        MediaFormat.clock(seconds)
+    }
+
+    // MARK: - Subtitle naming
 
     private var currentSubtitleKey: String {
         if let id = controller.selectedSubtitleID {
@@ -312,9 +866,6 @@ struct PlayerView: View {
         return "off"
     }
 
-    /// One readable list: mpv's own tracks first (names cleaned, codecs as a
-    /// badge), then Jellyfin's external streams that are not already loaded,
-    /// de-duplicated by name.
     private func makeSubtitleOptions() -> [SubtitleOption] {
         var options: [SubtitleOption] = [
             SubtitleOption(id: "off", title: "关闭字幕", detail: nil, badge: nil, kind: .off, track: nil, stream: nil)
@@ -367,41 +918,52 @@ struct PlayerView: View {
         return candidate
     }
 
-    // MARK: - Behaviour
+    // MARK: - Session
 
-    private func toggleControls() {
-        showControls.toggle()
-        hideTask?.cancel()
-        if showControls { scheduleHide() }
+    /// Lock landscape first (the user's default), then resolve the queue and
+    /// load: the video surface is only created once the geometry is settled,
+    /// which is what keeps the old "rotate then black screen" bug away.
+    private func begin() async {
+        OrientationController.lock(.landscapeRight)
+        landscape = true
+        await Task.yield()
+
+        siblings = await fetchSiblings()
+        await load(current)
+        scheduleHide()
     }
 
-    private func scheduleHide() {
-        hideTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled else { return }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                showControls = false
-            }
-        }
+    private func fetchSiblings() async -> [JFItem] {
+        guard item.isEpisode, let seriesID = item.seriesId, let seasonID = item.seasonId else { return [] }
+        return (try? await client.episodes(seriesID: seriesID, seasonID: seasonID)) ?? []
     }
 
-    private func toggleOrientation() {
-        landscape.toggle()
-        OrientationController.lock(landscape ? .landscapeRight : .portrait)
+    private func play(_ target: JFItem) {
+        countdownTask?.cancel()
+        countdown = nil
+        seriesFinished = false
+        Task { await load(target) }
     }
 
-    private func start() async {
+    private func load(_ target: JFItem) async {
+        loading = true
+        rateApplied = false
+        techLine = ""
+        panel = nil
+        current = target
+
         do {
-            let info = try await client.playbackInfo(id: item.id)
-            let meta = try await client.itemMeta(id: item.id)
+            let info = try await client.playbackInfo(id: target.id)
+            let meta = try await client.itemMeta(id: target.id)
             let mediaID = info.mediaSources?.first?.id ?? meta.mediaSourceID
-            guard let url = URL(string: client.streamURL(itemID: item.id, mediaSourceID: mediaID)) else {
+            guard let url = URL(string: client.streamURL(itemID: target.id, mediaSourceID: mediaID)) else {
                 controller.fail("无效的播放地址")
+                loading = false
                 return
             }
             techLine = meta.videoStream?.technicalLine ?? ""
             let session = JFSession(
-                itemID: item.id,
+                itemID: target.id,
                 mediaSourceID: mediaID,
                 playSessionID: info.playSessionID ?? meta.playSessionID
             )
@@ -412,18 +974,89 @@ struct PlayerView: View {
                 session: session,
                 externalSubtitles: meta.subtitleStreams
             )
-            scheduleHide()
         } catch {
             controller.fail("\(error)")
+        }
+        loading = false
+    }
+
+    /// Auto-advance after the file ends (user request). The countdown can be
+    /// overridden, and an episode with no successor says so instead of spinning.
+    private func scheduleNextEpisode() {
+        hideTask?.cancel()
+        showControls = true
+        guard nextEpisode != nil else {
+            seriesFinished = true
+            return
+        }
+        countdownTask?.cancel()
+        countdownTask = Task { @MainActor in
+            for remaining in stride(from: 5, through: 1, by: -1) {
+                countdown = remaining
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+            }
+            countdown = nil
+            guard let next = nextEpisode else {
+                seriesFinished = true
+                return
+            }
+            await load(next)
+        }
+    }
+
+    static let rates: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+}
+
+// MARK: - Supporting types
+
+enum PlayerPanel: String, Identifiable, Equatable {
+    case subtitles
+    case audio
+    case speed
+    case settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .subtitles: return "字幕"
+        case .audio: return "音轨"
+        case .speed: return "播放速度"
+        case .settings: return "设置"
         }
     }
 }
 
-enum PlayerSheet: String, Identifiable {
-    case subtitles
-    case settings
+private enum DragKind {
+    case brightness
+    case volume
+}
 
-    var id: String { rawValue }
+struct PlayerHUD: Equatable {
+    let icon: String
+    let value: Double
+    let text: String?
+}
+
+/// System screen brightness. `UIScreen.main` is deprecated, so the active
+/// window scene's screen is used instead.
+enum Brightness {
+    #if os(iOS)
+    static var value: CGFloat {
+        get { screen?.brightness ?? 0.5 }
+        set { screen?.brightness = min(1, max(0, newValue)) }
+    }
+
+    private static var screen: UIScreen? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .screen
+    }
+    #else
+    static var value: CGFloat = 1
+    #endif
 }
 
 // MARK: - Subtitle model
@@ -483,195 +1116,75 @@ enum SubtitleNaming {
     }
 }
 
-// MARK: - Pickers
+// MARK: - Panel pieces
 
-/// Native list in a sheet: scrolls properly and keeps its state, unlike a
-/// rebuilt `Menu`.
-struct SubtitlePicker: View {
-    let options: [SubtitleOption]
-    let selectedKey: String
-    @Binding var size: CGFloat
-    let onPick: (SubtitleOption) -> Void
-
-    @Environment(\.dismiss) private var dismiss
+struct PanelRow: View {
+    let title: String
+    var detail: String?
+    var badge: String?
+    var selected: Bool
+    let action: () -> Void
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(options) { option in
-                        Button {
-                            onPick(option)
-                            dismiss()
-                        } label: {
-                            row(option)
-                        }
-                        .buttonStyle(.plain)
+        Button(action: action) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if let detail {
+                        Text(detail)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.5))
+                            .lineLimit(1)
                     }
                 }
 
-                Section("字幕大小") {
-                    HStack(spacing: 12) {
-                        Text("小")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Slider(value: $size, in: 14...34, step: 2)
-                        Text("大")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .navigationTitle("字幕")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-    }
+                Spacer(minLength: 0)
 
-    private func row(_ option: SubtitleOption) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(option.title)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                if let detail = option.detail {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                }
+
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(K.accent)
                 }
             }
-            Spacer(minLength: 0)
-            if let badge = option.badge {
-                Text(badge)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.secondary.opacity(0.14), in: Capsule())
-            }
-            if option.id == selectedKey {
-                Image(systemName: "checkmark")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(K.accent)
-            }
+            .frame(minHeight: 46)
+            .padding(.horizontal, 16)
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
     }
 }
 
-struct SettingsPicker: View {
-    let rate: Double
-    let volume: Double
-    let isMuted: Bool
-    let audioTracks: [MPVMediaTrack]
-    let onRate: (Double) -> Void
-    let onVolume: (Double) -> Void
-    let onMute: () -> Void
-    let onAudio: (MPVMediaTrackIdentifier) -> Void
-    @Binding var showDiagnostics: Bool
+struct PanelDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.08))
+            .frame(height: 0.5)
+            .padding(.leading, 16)
+    }
+}
 
-    @Environment(\.dismiss) private var dismiss
-    @State private var volumeValue: Double = 0
-
-    private let rates: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
+struct PanelEmpty: View {
+    let text: String
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section("播放速度") {
-                    ForEach(rates, id: \.self) { value in
-                        Button {
-                            onRate(value)
-                        } label: {
-                            HStack {
-                                Text(rateLabel(value))
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 0)
-                                if abs(rate - value) < 0.01 {
-                                    Image(systemName: "checkmark")
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(K.accent)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Section("音量") {
-                    HStack(spacing: 12) {
-                        Image(systemName: isMuted ? "speaker.slash" : "speaker.wave.2")
-                            .foregroundStyle(.secondary)
-                        Slider(value: $volumeValue, in: 0...100, step: 5) { editing in
-                            if !editing { onVolume(volumeValue) }
-                        }
-                        Text("\(Int(volumeValue))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 40, alignment: .trailing)
-                    }
-                    Button {
-                        onMute()
-                    } label: {
-                        Text(isMuted ? "取消静音" : "静音")
-                            .foregroundStyle(.primary)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if !audioTracks.isEmpty {
-                    Section("音轨") {
-                        ForEach(Array(audioTracks.enumerated()), id: \.offset) { _, track in
-                            Button {
-                                onAudio(track.id)
-                            } label: {
-                                HStack {
-                                    Text(track.displayLabel)
-                                        .foregroundStyle(.primary)
-                                    Spacer(minLength: 0)
-                                    if track.isSelected {
-                                        Image(systemName: "checkmark")
-                                            .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(K.accent)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                Section("其他") {
-                    Toggle("显示诊断信息", isOn: $showDiagnostics)
-                }
-            }
-            .navigationTitle("设置")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-            .onAppear { volumeValue = volume }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-    }
-
-    private func rateLabel(_ value: Double) -> String {
-        value == 1 ? "正常" : String(format: "%gx", value)
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.white.opacity(0.5))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 18)
     }
 }
 
@@ -698,10 +1211,10 @@ struct SeekBar: View {
                     .frame(width: value * width, height: 3)
                 Circle()
                     .fill(Color.white)
-                    .frame(width: dragging ? 14 : 10, height: dragging ? 14 : 10)
-                    .offset(x: value * width - (dragging ? 7 : 5))
+                    .frame(width: dragging ? 14 : 11, height: dragging ? 14 : 11)
+                    .offset(x: value * width - (dragging ? 7 : 5.5))
             }
-            .frame(height: 24, alignment: .center)
+            .frame(height: 26, alignment: .center)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -716,7 +1229,7 @@ struct SeekBar: View {
                     }
             )
         }
-        .frame(height: 24)
+        .frame(height: 26)
     }
 }
 

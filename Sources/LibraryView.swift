@@ -11,18 +11,19 @@ struct LibraryView: View {
     @State private var collection: JFLibraryView?
     @State private var playing: JFItem?
     @State private var searchPresented = false
-    @State private var confirmSignOut = false
 
     var body: some View {
         NavigationStack {
             HomeScreenView(
                 model: model,
                 imageURL: artwork,
+                accountName: state.userName,
+                serverName: state.serverHost,
                 onPlay: { playing = $0 },
                 onOpen: { detailItem = $0 },
                 onShowAll: { collection = $0 },
                 onSearch: { searchPresented = true },
-                onProfile: { confirmSignOut = true },
+                onSignOut: { state.logout() },
                 onRefresh: { await load() }
             )
             #if os(iOS)
@@ -42,10 +43,6 @@ struct LibraryView: View {
                     searchPresented = false
                     detailItem = item
                 }
-            }
-            .confirmationDialog("账号", isPresented: $confirmSignOut, titleVisibility: .visible) {
-                Button("退出登录", role: .destructive) { state.logout() }
-                Button("取消", role: .cancel) {}
             }
         }
         .task { await bootstrap() }
@@ -96,6 +93,10 @@ struct LibraryView: View {
 
             let serverViews = try await viewsResult
 
+            // The featured row is independent of the section fetches, so both
+            // start as soon as the view list arrives.
+            async let featuredResult = Self.featuredTitles(client: client, views: serverViews)
+
             // Every library is fetched concurrently: one slow view can no longer
             // serially delay the whole home screen.
             let loaded = await withTaskGroup(of: HomeSection?.self) { group -> [HomeSection] in
@@ -129,13 +130,29 @@ struct LibraryView: View {
 
             let resume = (try? await resumeResult)?.items ?? []
             let upNext = (try? await upNextResult)?.items ?? []
+            let featured = await featuredResult
 
-            var heroes: [JFItem] = []
+            // Resume points live on episodes; the hero must still show the
+            // series' own wide backdrop, so episodes are only carried as the
+            // "继续 S1 E4" action and the hero itself stays a top-level title.
+            var resumeBySeries: [String: JFItem] = [:]
+            for episode in resume where episode.isEpisode {
+                guard let seriesID = episode.seriesId, resumeBySeries[seriesID] == nil else { continue }
+                resumeBySeries[seriesID] = episode
+            }
+
+            var candidates = featured
+            if candidates.isEmpty {
+                candidates = loaded.flatMap { $0.items }.filter { $0.isSeries || $0.isMovie }
+            }
+            let ordered = candidates.filter { $0.isSeries || $0.isMovie }.sorted { lhs, rhs in
+                (resumeBySeries[lhs.id] != nil ? 0 : 1) < (resumeBySeries[rhs.id] != nil ? 0 : 1)
+            }
+
+            var heroes: [HeroItem] = []
             var seen = Set<String>()
-            for item in resume + upNext + loaded.flatMap({ $0.items.prefix(2) }) {
-                guard seen.insert(item.id).inserted else { continue }
-                guard item.backdropTag != nil || item.artworkTag != nil else { continue }
-                heroes.append(item)
+            for item in ordered where seen.insert(item.id).inserted {
+                heroes.append(HeroItem(item: item, resume: resumeBySeries[item.id]))
                 if heroes.count >= 5 { break }
             }
 
@@ -152,6 +169,14 @@ struct LibraryView: View {
         }
     }
 
+
+    /// Newest top-level titles of the first server library. Only series/movies
+    /// come back: a hero backdrop belongs to the title, not to one episode.
+    private static func featuredTitles(client: JFClient, views: [JFLibraryView]) async -> [JFItem] {
+        guard let first = views.first else { return [] }
+        let types = LibraryMapping.includeTypes(for: first.collectionType) ?? "Movie,Series"
+        return (try? await client.featured(parentID: first.id, includeTypes: types, limit: 6)) ?? []
+    }
 }
 
 /// Server classification mapping. Lives outside the view so it can be called

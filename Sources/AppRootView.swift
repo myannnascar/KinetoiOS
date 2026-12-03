@@ -8,6 +8,14 @@ final class AppState: ObservableObject {
     @AppStorage("kineto.baseURL") var baseURL: String = ""
     @AppStorage("kineto.deviceID") var deviceID: String = UUID().uuidString
     @AppStorage("kineto.token") var token: String = ""
+    /// Last account name, so the home screen can label its account menu.
+    @AppStorage("kineto.userName") var userName: String = ""
+
+    /// Server host without scheme — the menu's second line.
+    var serverHost: String {
+        guard let host = URL(string: baseURL)?.host else { return baseURL }
+        return host
+    }
 
     func restore() {
         guard !baseURL.isEmpty, !token.isEmpty else { return }

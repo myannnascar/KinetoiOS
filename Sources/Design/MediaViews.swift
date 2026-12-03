@@ -336,21 +336,25 @@ struct EpisodeRow: View {
     var body: some View {
         Button(action: onTap) {
             HStack(alignment: .center, spacing: 12) {
-                ZStack(alignment: .bottom) {
-                    Artwork(url: url)
-                        .frame(width: 108, height: 61)
-
-                    if progress > 0 {
-                        ProgressLine(fraction: progress, height: 2)
-                            .padding(.horizontal, 4)
-                            .padding(.bottom, 3)
+                // The still keeps a fixed 16:9 box and the progress line is an
+                // overlay on it. A `ZStack` here made the greedy `GeometryReader`
+                // inside `ProgressLine` widen the whole thumbnail into a black
+                // slab, which is what broke the row for in-progress episodes.
+                Artwork(url: url)
+                    .frame(width: 108, height: 61)
+                    .clipped()
+                    .overlay(alignment: .bottom) {
+                        if progress > 0 {
+                            ProgressLine(fraction: progress, height: 2.5)
+                                .padding(.horizontal, 5)
+                                .padding(.bottom, 4)
+                        }
                     }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
-                }
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+                    }
 
                 VStack(alignment: .leading, spacing: 3) {
                     if let code = MediaFormat.episodeCode(item) {
@@ -381,9 +385,13 @@ struct EpisodeRow: View {
         .accessibilityLabel("播放 \(item.name)")
     }
 
+    /// Runtime, prefixed with how far the server says the episode has been
+    /// watched, so a resume row reads like the reference client.
     private var detail: String {
-        if let runtime = MediaFormat.runtime(item.runTimeTicks) { return runtime }
-        return item.overview?.isEmpty == false ? (item.overview ?? "") : "—"
+        let runtime = MediaFormat.runtime(item.runTimeTicks) ?? "—"
+        guard progress > 0, let total = item.runTimeTicks, total > 0 else { return runtime }
+        let left = Double(total) * (1 - progress) / 1e7
+        return "\(runtime) · 剩余 \(MediaFormat.clock(left))"
     }
 }
 

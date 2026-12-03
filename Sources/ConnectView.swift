@@ -151,6 +151,7 @@ struct ConnectView: View {
                 password: password,
                 deviceID: state.deviceID
             )
+            state.userName = username
             state.save(client)
         } catch {
             message = friendlyMessage(error)

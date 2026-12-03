@@ -3,7 +3,7 @@ import Foundation
 /// Last successful home feed, cached on disk so the app opens with content
 /// already on screen and refreshes in the background.
 struct FeedSnapshot: Codable {
-    var heroes: [JFItem]
+    var heroes: [HeroItem]
     var resume: [JFItem]
     var upNext: [JFItem]
     var sections: [HomeSection]
@@ -14,7 +14,7 @@ enum FeedCache {
         FileManager.default
             .urls(for: .cachesDirectory, in: .userDomainMask)
             .first?
-            .appendingPathComponent("home-feed-v1.json")
+            .appendingPathComponent("home-feed-v2.json")
     }
 
     static func load() -> FeedSnapshot? {

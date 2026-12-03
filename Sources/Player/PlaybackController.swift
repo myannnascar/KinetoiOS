@@ -19,6 +19,11 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var selectedSubtitleID: MPVMediaTrackIdentifier?
     @Published private(set) var subtitleText: String = ""
     @Published private(set) var externalSubtitles: [JFMediaStream] = []
+    /// Set from MPVUI's own event stream when the file reaches its end, so the
+    /// UI can queue the next episode instead of sitting on a spinner.
+    @Published private(set) var finished = false
+    /// "硬解 · VideoToolbox" / "软解", reported by mpv instead of guessed.
+    @Published private(set) var decoderLine: String?
 
     /// MPVUI renders no Chinese glyphs itself (official: "MPVUI ships no fonts").
     /// Intercept plain-text subtitles and draw them with SwiftUI's system font,
@@ -65,6 +70,7 @@ final class PlaybackController: ObservableObject {
     private var progressTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
+    private var eventTask: Task<Void, Never>?
     private var currentItemID: String?
     private var currentMediaSourceID: String?
 
@@ -81,8 +87,11 @@ final class PlaybackController: ObservableObject {
         }
         // Text interception must be on before any source is loaded.
         player.setTextSubtitleInterceptionEnabled(true)
+        // Needed for the decoder figure shown in the status line.
+        player.setDiagnosticsEnabled(true)
         startStatusPump()
         startSubtitlePump()
+        startEventPump()
     }
 
     // MARK: - Playback
@@ -101,6 +110,8 @@ final class PlaybackController: ObservableObject {
         self.currentMediaSourceID = session.mediaSourceID
         self.externalSubtitles = externalSubtitles
         errorMessage = nil
+        finished = false
+        decoderLine = nil
 
         player.load(url, playAutomatically: true, startTime: .seconds(max(0, startSeconds)))
         isPaused = false
@@ -183,23 +194,19 @@ final class PlaybackController: ObservableObject {
         playbackRate = rate
     }
 
+    /// Stops the engine first and reports the final position afterwards. The
+    /// player is cleared synchronously: auto-advance calls `play()` right after
+    /// `stop()`, and a deferred teardown would kill the episode that just started.
     func stop() {
         progressTask?.cancel()
         progressTask = nil
-        if let client, let session {
-            let finalTicks = Self.ticks(position)
-            Task { [weak self] in
-                try? await client.reportStop(session: session, ticks: finalTicks)
-                self?.clear(client: client, session: session)
-            }
-        } else {
-            player.stop()
-        }
-    }
 
-    private func clear(client: JFClient, session: JFSession) {
-        _ = (client, session)
+        let client = self.client
+        let session = self.session
+        let finalTicks = Self.ticks(position)
+
         player.stop()
+
         self.client = nil
         self.session = nil
         self.currentItemID = nil
@@ -207,6 +214,14 @@ final class PlaybackController: ObservableObject {
         position = 0
         duration = 0
         subtitleText = ""
+        finished = false
+        decoderLine = nil
+
+        if let client, let session {
+            Task {
+                try? await client.reportStop(session: session, ticks: finalTicks)
+            }
+        }
     }
 
     // MARK: - State pumps
@@ -230,8 +245,45 @@ final class PlaybackController: ObservableObject {
                 isMuted = player.isMuted
                 playbackRate = player.playbackRate
                 selectedSubtitleID = player.selectedSubtitle()?.id
+                decoderLine = Self.decoderLine(player)
                 try? await Task.sleep(for: .milliseconds(500))
             }
+        }
+    }
+
+    /// End of file, straight from mpv's event stream (official `makeEventStream`).
+    private func startEventPump() {
+        eventTask = Task { [weak self] in
+            guard let self else { return }
+            for await event in player.makeEventStream() {
+                if Task.isCancelled { return }
+                if case let .stateChanged(state) = event.change, state == .ended {
+                    finished = true
+                }
+            }
+        }
+    }
+
+    /// mpv reports the active decoder; software decoding is a real state, not a
+    /// missing value, so it is shown as well.
+    private static func decoderLine(_ player: MPVPlayer) -> String? {
+        switch player.playbackDiagnostics.decoder.session {
+        case .hardware(let name): return "硬解 · \(prettyDecoder(name))"
+        case .software: return "软解"
+        case .unknown: break
+        }
+        if let hw = player.mediaInformation.hardwareDecoder, !hw.isEmpty {
+            return "硬解 · \(prettyDecoder(hw))"
+        }
+        return nil
+    }
+
+    private static func prettyDecoder(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "videotoolbox": return "VideoToolbox"
+        case "videotoolbox-copy": return "VideoToolbox (copy)"
+        case "ffmpeg", "software": return "FFmpeg"
+        default: return raw
         }
     }
 
@@ -270,6 +322,12 @@ final class PlaybackController: ObservableObject {
                 guard let client, let session else { continue }
                 position = Self.seconds(player.position)
                 duration = Self.seconds(player.duration)
+                // Safety net for the end of a file: some containers stop at the
+                // last frame without mpv reporting `.ended`, which used to leave
+                // the player sitting there instead of moving on.
+                if !finished, duration > 1, position >= duration - 0.75 {
+                    finished = true
+                }
                 ticks += 1
                 if ticks % 10 == 0 {
                     try? await client.reportProgress(

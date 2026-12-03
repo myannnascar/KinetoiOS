@@ -103,6 +103,16 @@ struct JFClient: Sendable {
         return try await get(path)
     }
 
+    /// Newest top-level titles of one library. The home hero needs a title's own
+    /// wide backdrop (official `images.md`: a background layer is a wide, opaque
+    /// backdrop), so this asks only for Series/Movie — never an Episode still.
+    func featured(parentID: String, includeTypes: String?, limit: Int) async throws -> [JFItem] {
+        var path = "/Items?recursive=true&startIndex=0&limit=\(limit)&sortBy=DateCreated&sortOrder=Descending&fields=\(Self.detailFields)&parentId=\(parentID)"
+        if let includeTypes { path += "&includeItemTypes=\(includeTypes)" }
+        let response: JFItemsResponse = try await get(path)
+        return response.items
+    }
+
     func resume(limit: Int) async throws -> JFItemsResponse {
         try await get("/UserItems/Resume?limit=\(limit)&fields=\(Self.detailFields)&mediaTypes=Video")
     }
