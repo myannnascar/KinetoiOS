@@ -778,78 +778,84 @@ struct PlayerView: View {
                 .frame(minHeight: 40).padding(.horizontal, 14)
             } else {
                 ScrollView(showsIndicators: false) {
-                    // Title block.
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(info.name)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(2)
-                        if let series = info.seriesName {
-                            Text(series)
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.6))
-                                .lineLimit(1)
+                    // An explicit VStack is required: ScrollView does not lay
+                    // out a bare TupleView vertically, which stacked every
+                    // label/value on the same line.
+                    VStack(alignment: .leading, spacing: 0) {
+                        // Title block.
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(info.name)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                            if let series = info.seriesName {
+                                Text(series)
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.6))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+
+                        MediaInfoDivider()
+
+                        // Video stream.
+                        if let video {
+                            mediaInfoSection("视频") {
+                                mediaInfoRow("编码", video.codec?.uppercased() ?? "—")
+                                if let width = video.width, let height = video.height {
+                                    mediaInfoRow("分辨率", "\(width)×\(height)")
+                                }
+                                if let fps = video.frameRate, fps > 0 {
+                                    mediaInfoRow("帧率", String(format: "%g fps", fps))
+                                }
+                                if let rate = video.bitRate, rate > 0 {
+                                    mediaInfoRow("码率", String(format: "%.1f Mbps", Double(rate) / 1_000_000))
+                                }
+                            }
+                        }
+
+                        // Audio stream.
+                        if let audio {
+                            MediaInfoDivider()
+                            mediaInfoSection("音频") {
+                                mediaInfoRow("编码", audio.codec?.uppercased() ?? "—")
+                                if let ch = audio.channels, ch > 0 {
+                                    mediaInfoRow("声道", "\(ch)")
+                                }
+                                if let sr = audio.sampleRate, sr > 0 {
+                                    mediaInfoRow("采样率", "\(sr / 1000) kHz")
+                                }
+                                if let lang = audio.language, !lang.isEmpty {
+                                    mediaInfoRow("语言", lang)
+                                }
+                            }
+                        }
+
+                        if subtitleCount > 0 {
+                            MediaInfoDivider()
+                            mediaInfoSection("字幕") {
+                                mediaInfoRow("字幕轨", "\(subtitleCount)")
+                            }
+                        }
+
+                        // Playback stats from UserData.
+                        if let userData {
+                            MediaInfoDivider()
+                            mediaInfoSection("播放") {
+                                if let plays = userData.playCount {
+                                    mediaInfoRow("播放次数", "\(plays)")
+                                }
+                                mediaInfoRow("状态", userData.played == true ? "已播放" : "未播放")
+                                if userData.isFavorite == true {
+                                    mediaInfoRow("收藏", "是")
+                                }
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-
-                    MediaInfoDivider()
-
-                    // Video stream.
-                if let video {
-                    mediaInfoSection("视频") {
-                        mediaInfoRow("编码", video.codec?.uppercased() ?? "—")
-                        if let width = video.width, let height = video.height {
-                            mediaInfoRow("分辨率", "\(width)×\(height)")
-                        }
-                        if let fps = video.frameRate, fps > 0 {
-                            mediaInfoRow("帧率", String(format: "%g fps", fps))
-                        }
-                        if let rate = video.bitRate, rate > 0 {
-                            mediaInfoRow("码率", String(format: "%.1f Mbps", Double(rate) / 1_000_000))
-                        }
-                    }
-                }
-
-                // Audio stream.
-                if let audio {
-                    MediaInfoDivider()
-                    mediaInfoSection("音频") {
-                        mediaInfoRow("编码", audio.codec?.uppercased() ?? "—")
-                        if let ch = audio.channels, ch > 0 {
-                            mediaInfoRow("声道", "\(ch)")
-                        }
-                        if let sr = audio.sampleRate, sr > 0 {
-                            mediaInfoRow("采样率", "\(sr / 1000) kHz")
-                        }
-                        if let lang = audio.language, !lang.isEmpty {
-                            mediaInfoRow("语言", lang)
-                        }
-                    }
-                }
-
-                if subtitleCount > 0 {
-                    MediaInfoDivider()
-                    mediaInfoSection("字幕") {
-                        mediaInfoRow("字幕轨", "\(subtitleCount)")
-                    }
-                }
-
-                    // Playback stats from UserData.
-                    if let userData {
-                        MediaInfoDivider()
-                        mediaInfoSection("播放") {
-                            if let plays = userData.playCount {
-                                mediaInfoRow("播放次数", "\(plays)")
-                            }
-                            mediaInfoRow("状态", userData.played == true ? "已播放" : "未播放")
-                            if userData.isFavorite == true {
-                                mediaInfoRow("收藏", "是")
-                            }
-                        }
-                    }
                 }
                 .frame(maxHeight: max(120, maxHeight - 34))
             }
@@ -1323,9 +1329,9 @@ struct PlayerView: View {
     private func begin() async {
         syncOrientation()
         // Reflect the settled geometry in the toggle icon once the present
-        // animation completes; this never requests geometry again.
+        // fade + 90° rotation have completed; this never requests geometry again.
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(600))
+            try? await Task.sleep(for: .milliseconds(900))
             guard !Task.isCancelled else { return }
             syncOrientation()
         }

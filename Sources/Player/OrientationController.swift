@@ -11,12 +11,11 @@ import UIKit
 /// orientations (Info.plist). The player is a full-screen modal, so its
 /// `PlayerHostingController` is that controller.
 ///
-/// - Presentation: `PlayerHostingController` overrides
-///   `preferredInterfaceOrientationForPresentation`, so UIKit rotates to
-///   landscape **as part of the present animation** (smooth, no snap).
-/// - Dismissal: the controller leaves the hierarchy, so UIKit restores the
-///   root's portrait **as part of the dismiss animation** — no landscape
-///   flash of the underlying page.
+/// - Presentation: the modal is presented in portrait (plain fade), then the
+///   presenter flips this controller to landscape in the present completion —
+///   UIKit animates the 90° scene rotation as its own, distinct animation.
+/// - Dismissal: `PlayerHostingController.rotateToPortraitThenDismiss()` first
+///   animates back to portrait, then dismisses — no landscape flash.
 /// - In-player toggle: we change the controller's mask and notify it; Apple's
 ///   `setNeedsUpdateOfSupportedInterfaceOrientations()` animates by default.
 enum OrientationController {

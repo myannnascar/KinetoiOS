@@ -8,11 +8,8 @@ import UIKit
 /// UIKit intersects a view controller's `supportedInterfaceOrientations` with
 /// the app-level mask returned by `application(_:supportedInterfaceOrientations-
 /// For:)`. The player is a full-screen modal: while it is on screen we allow
-/// all orientations so `preferredInterfaceOrientationForPresentation` can
-/// rotate the scene to landscape **as part of the present animation** (Apple's
-/// documented mechanism for a smooth 90° rotation). Once the player leaves we
-/// return portrait-only, so dismissing rotates the underlying page back in the
-/// *same* coordinated animation instead of briefly flashing it in landscape.
+/// all orientations so the scene can rotate to landscape; once it leaves we
+/// return portrait-only, so the presenting page stays portrait.
 @MainActor
 enum OrientationGate {
     static var playerActive = false
@@ -32,27 +29,34 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
 /// Hosts `PlayerView` as a full-screen modal presented through UIKit.
 ///
-/// There is deliberately **no** custom `UIViewControllerTransitioningDelegate`.
-/// HIG `motion.md` asks for brief, precise motion that matches the action; the
-/// system's full-screen presentation combined with
-/// `preferredInterfaceOrientationForPresentation = .landscapeRight` produces
-/// the native 90° rotation the user expects (the whole picture turns), while a
-/// custom push animator only slides the view sideways. `.crossDissolve` keeps
-/// the present from adding a conflicting vertical slide, so the rotation is
-/// the one clear motion. On dismissal UIKit runs one coordinated animation:
-/// the modal fades out and the scene returns to the presenting page's portrait.
+/// The 90° rotation is deliberately a **separate, system-owned** animation
+/// that runs *after* presentation:
+///
+/// 1. Present in portrait with `.crossDissolve` — a plain fade, so the
+///    presentation itself adds no competing motion.
+/// 2. Once present completes, flip `supportedInterfaceOrientations` to
+///    landscape and call `setNeedsUpdateOfSupportedInterfaceOrientations()`.
+///    Apple's docs: "By default, this method animates any changes to
+///    orientation." The whole scene then rotates 90° with UIKit's native
+///    animation — the "screen turns" motion the user wants.
+///
+/// M4-17 set `preferredInterfaceOrientationForPresentation = .landscapeRight`,
+/// which made UIKit adopt landscape *during* presentation; the fade absorbed
+/// the geometry change so no visible rotation remained.
 @MainActor
 final class PlayerHostingController: UIHostingController<AnyView> {
-    var playerOrientation: UIInterfaceOrientationMask = .landscapeRight
+    /// Starts portrait; flipped to landscape after presentation completes.
+    var playerOrientation: UIInterfaceOrientationMask = .portrait
+    /// Guards against double dismiss from both the close button and state sync.
+    var didRequestClose = false
 
-    /// Set by the presenter so the close button can dismiss directly through
-    /// UIKit (reliable) and still notify SwiftUI to clear its `item` state.
+    /// Set by the presenter so the close button can notify SwiftUI.
     var onRequestClose: (() -> Void)?
 
     override init(rootView: AnyView) {
         super.init(rootView: rootView)
         modalPresentationStyle = .fullScreen
-        // No vertical cover slide: let the orientation rotation be the motion.
+        // Plain fade: no cover-vertical slide to fight the rotation.
         modalTransitionStyle = .crossDissolve
     }
 
@@ -64,10 +68,28 @@ final class PlayerHostingController: UIHostingController<AnyView> {
         playerOrientation
     }
 
-    /// UIKit applies this during a full-screen presentation, rotating the
-    /// whole scene into landscape as part of the present animation.
+    /// Present in portrait; the rotation happens afterwards as a separate,
+    /// system-driven animation (see `PlayerPresenter` present completion).
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
-        playerOrientation == .portrait ? .portrait : .landscapeRight
+        .portrait
+    }
+
+    /// Changing the mask + notifying the controller makes UIKit animate the
+    /// scene rotation (default behaviour of setNeedsUpdate...).
+    func setPlayerOrientation(_ mask: UIInterfaceOrientationMask) {
+        playerOrientation = mask
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
+
+    /// Rotate back to portrait first (animated), then dismiss once settled.
+    func rotateToPortraitThenDismiss() {
+        setPlayerOrientation(.portrait)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(420))
+            guard let self, !self.isBeingDismissed else { return }
+            OrientationGate.playerActive = false
+            self.dismiss(animated: true)
+        }
     }
 }
 
@@ -87,8 +109,8 @@ struct PlayerPresenter: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
         context.coordinator.onRequestClose = onRequestClose
         if let item, uiViewController.presentedViewController == nil {
-            // Open the app-level gate *before* presenting so the preferred
-            // landscape orientation is not intersected down to portrait.
+            // Open the gate before presenting so the later landscape rotation
+            // is not intersected down to portrait.
             OrientationGate.playerActive = true
             let controller = PlayerHostingController(
                 rootView: AnyView(
@@ -98,14 +120,28 @@ struct PlayerPresenter: UIViewControllerRepresentable {
             controller.onRequestClose = onRequestClose
             controller.presentationController?.delegate = context.coordinator
             context.coordinator.presented = controller
-            uiViewController.present(controller, animated: true)
-        } else if item == nil, let presented = uiViewController.presentedViewController,
-                  !presented.isBeingDismissed {
-            presented.dismiss(animated: true)
+            // Present in portrait with a plain fade; only after the present
+            // transition completes do we request landscape. UIKit animates the
+            // 90° scene rotation (setNeedsUpdate... animates by default). Doing
+            // it mid-presentation is why M4-17 showed no animation at all.
+            uiViewController.present(controller, animated: true) { [weak controller] in
+                Task { @MainActor in
+                    guard let controller, !controller.isBeingDismissed,
+                          !controller.didRequestClose else { return }
+                    controller.setPlayerOrientation(.landscapeRight)
+                }
+            }
+        } else if item == nil,
+                  let presented = uiViewController.presentedViewController as? PlayerHostingController,
+                  !presented.isBeingDismissed, !presented.didRequestClose {
+            // SwiftUI state cleared without the close button (e.g. parent pop):
+            // rotate back, then dismiss.
+            presented.didRequestClose = true
+            presented.rotateToPortraitThenDismiss()
         }
     }
 
-    /// Keeps SwiftUI's `item` in sync and dismisses directly through UIKit.
+    /// Keeps SwiftUI's `item` in sync and drives the coordinated close.
     @MainActor
     final class Coordinator: NSObject, UIAdaptivePresentationControllerDelegate {
         var onRequestClose: () -> Void
@@ -115,15 +151,15 @@ struct PlayerPresenter: UIViewControllerRepresentable {
             self.onRequestClose = onRequestClose
         }
 
-        /// Called by the player's close button. Close the gate first (so the
-        /// presenting page is portrait during the coordinated dismiss), then
-        /// dismiss through UIKit.
+        /// Close button: rotate back to portrait, then dismiss through UIKit.
         func requestClose() {
-            OrientationGate.playerActive = false
-            let controller = presented
-            if let controller, !controller.isBeingDismissed {
-                controller.dismiss(animated: true)
+            guard let controller = presented, !controller.didRequestClose else {
+                OrientationGate.playerActive = false
+                onRequestClose()
+                return
             }
+            controller.didRequestClose = true
+            controller.rotateToPortraitThenDismiss()
             onRequestClose()
         }
 
