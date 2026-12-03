@@ -40,6 +40,7 @@ struct AppRootView: View {
                 ConnectView(state: state)
             }
         }
+        .preferredColorScheme(.dark)
         .onAppear { state.restore() }
     }
 }

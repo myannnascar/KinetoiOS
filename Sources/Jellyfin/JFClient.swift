@@ -85,7 +85,13 @@ struct JFClient: Sendable {
 
     /// All fields the UI needs in one request, shared by every row so artwork,
     /// rating, year and progress never require a second round-trip.
-    private static let detailFields = "PrimaryImageAspectRatio,Overview,CommunityRating,DisplayTitle,Genres,OfficialRating,DateCreated,MediaStreams,SeriesPrimaryImageTag,ImageTags,IndexNumber,ParentIndexNumber"
+    private static let detailFields = [
+        "PrimaryImageAspectRatio", "Overview", "CommunityRating", "DisplayTitle",
+        "Genres", "OfficialRating", "DateCreated", "PremiereDate", "ProductionYear",
+        "OriginalTitle", "Taglines", "MediaStreams", "SeriesPrimaryImageTag",
+        "ImageTags", "IndexNumber", "ParentIndexNumber", "EpisodeCount", "RunTimeTicks",
+        "People", "Studios", "UserData"
+    ].joined(separator: ",")
 
     /// Items inside one server view. `includeTypes` maps the view's CollectionType
     /// to the Jellyfin item types so a "movies" view yields movies, "tvshows"
@@ -101,9 +107,28 @@ struct JFClient: Sendable {
         try await get("/UserItems/Resume?limit=\(limit)&fields=\(Self.detailFields)&mediaTypes=Video")
     }
 
-    /// "Up next" — server's next-up row, falls back to resume when unavailable.
+    /// Official route (TvShowsController.cs): GET /Shows/NextUp — not UpNext.
     func upNext(limit: Int) async throws -> JFItemsResponse {
-        try await get("/Shows/UpNext?limit=\(limit)&fields=\(Self.detailFields)")
+        try await get("/Shows/NextUp?limit=\(limit)&fields=\(Self.detailFields)")
+    }
+
+    /// Server-authored season list for a series. Every label shown in the UI
+    /// comes from these DTOs; the app never synthesizes a season number.
+    /// Official route: GET /Shows/{seriesId}/Seasons (TvShowsController.cs).
+    func seasons(seriesID: String) async throws -> [JFItem] {
+        let response: JFItemsResponse = try await get(
+            "/Shows/\(seriesID)/Seasons?fields=\(Self.detailFields)&enableImages=true"
+        )
+        return response.items
+    }
+
+    /// Episodes of one server-defined season. `seasonId` is an official query
+    /// parameter of GET /Shows/{seriesId}/Episodes (TvShowsController.cs).
+    func episodes(seriesID: String, seasonID: String) async throws -> [JFItem] {
+        let response: JFItemsResponse = try await get(
+            "/Shows/\(seriesID)/Episodes?seasonId=\(seasonID)&fields=\(Self.detailFields)&enableImages=true"
+        )
+        return response.items
     }
 
     func search(term: String, limit: Int = 40) async throws -> JFItemsResponse {

@@ -23,7 +23,19 @@ final class PlaybackController: ObservableObject {
     /// Intercept plain-text subtitles and draw them with SwiftUI's system font,
     /// which always includes CJK glyphs. Enabled BEFORE load so mpv never flashes
     /// its own tofu-box renderer.
+    /// MPVUI ships no fonts. Plain text subtitles are intercepted and drawn by
+    /// SwiftUI, but **ASS/SSA effects and bitmaps still render inside mpv**
+    /// (official API comment). Those need a real CJK font, so we bundle
+    /// Noto Sans CJK SC (SIL OFL) and force it as the ASS font family — otherwise
+    /// effect subtitles show □ boxes even though SRT looks correct.
     let player = MPVPlayer(configuration: .init(
+        additionalOptions: [
+            "sub-fonts-dir": Bundle.main.resourcePath ?? Bundle.main.bundlePath,
+            "sub-font": "Noto Sans CJK SC",
+            "sub-ass-force-style": "FontName=Noto Sans CJK SC",
+            "sub-border-size": "2",
+            "sub-shadow-offset": "1"
+        ],
         automaticallyPlays: true,
         logLevel: .error
     ))

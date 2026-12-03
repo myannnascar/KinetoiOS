@@ -1,9 +1,10 @@
 import SwiftUI
 import MPVUI
 
-/// Full-screen player with complete controls. Video is the official MPVUI
-/// surface; text subtitles are drawn by SwiftUI (CJK glyphs from system font —
-/// MPVUI ships no fonts, so mpv's own renderer shows tofu for Chinese).
+/// Full-screen player. Video stays untouched (official MPVUI surface); all
+/// chrome lives above it in one consistent control layer. Plain-text subtitles
+/// are drawn by SwiftUI; ASS/SSA effects render inside mpv with the bundled
+/// Noto Sans CJK SC font configured in PlaybackController.
 struct PlayerView: View {
     let item: JFItem
     let client: JFClient
@@ -15,6 +16,8 @@ struct PlayerView: View {
     @State private var hideTask: Task<Void, Never>?
     @State private var seeking = false
     @State private var seekTarget: Double = 0
+    @State private var subtitleSize: CGFloat = 20
+    @State private var showDiagnostics = false
 
     var body: some View {
         ZStack {
@@ -25,25 +28,28 @@ struct PlayerView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { toggleControls() }
 
-            // Chinese subtitles: system font guarantees glyphs. Positioned above
-            // the bottom controls so it stays readable in both orientations.
             if !controller.subtitleText.isEmpty {
                 VStack {
-                    Spacer()
+                    Spacer(minLength: 0)
                     Text(controller.subtitleText)
-                        .font(.system(size: landscape ? 22 : 18, weight: .semibold))
+                        .font(.system(size: subtitleSize, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
-                        .shadow(color: .black, radius: 3)
-                        .padding(.horizontal)
-                        .padding(.bottom, showControls ? 150 : 40)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Color.black.opacity(0.48), in: Capsule())
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, showControls ? (landscape ? 132 : 176) : 46)
+                        .shadow(color: .black.opacity(0.9), radius: 4, y: 2)
                 }
                 .allowsHitTesting(false)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: controller.subtitleText)
             }
 
             if showControls {
                 LinearGradient(
-                    colors: [.black.opacity(0.7), .clear, .clear, .black.opacity(0.85)],
+                    colors: [Color.black.opacity(0.82), .clear, .clear, Color.black.opacity(0.86)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -52,8 +58,8 @@ struct PlayerView: View {
 
                 VStack {
                     topBar
-                    Spacer()
-                    controls
+                    Spacer(minLength: 0)
+                    controlPanel
                 }
             }
         }
@@ -73,47 +79,54 @@ struct PlayerView: View {
         HStack(spacing: 12) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
-                    .font(.body.weight(.semibold))
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
                     .frame(minWidth: 44, minHeight: 44)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color.white.opacity(0.12), in: Circle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.white)
             .accessibilityLabel("返回")
 
-            Text(item.displayTitle)
-                .font(.headline)
-                .foregroundStyle(.white)
-                .lineLimit(1)
-
-            Spacer(minLength: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.seriesName ?? item.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if item.isEpisode {
+                    Text(item.name)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.68))
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 12)
 
             Button { toggleOrientation() } label: {
                 Image(systemName: landscape ? "rectangle.portrait" : "rectangle")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
                     .frame(minWidth: 44, minHeight: 44)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color.white.opacity(0.12), in: Circle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.white)
             .accessibilityLabel("切换横竖屏")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .padding(.horizontal, 18)
+        .padding(.top, 6)
     }
 
-    private var controls: some View {
+    private var controlPanel: some View {
         VStack(spacing: 12) {
             if let message = controller.errorMessage {
                 Text(message)
-                    .font(.footnote)
+                    .font(.caption)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.red.opacity(0.75), in: Capsule())
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color.red.opacity(0.75), in: Capsule())
                     .textSelection(.enabled)
             }
 
-            // Scrubber: drag to seek anywhere in the timeline.
             VStack(spacing: 4) {
                 Slider(
                     value: Binding(
@@ -132,8 +145,7 @@ struct PlayerView: View {
                     },
                     label: { EmptyView() }
                 )
-                .tint(.white)
-                .padding(.horizontal)
+                .tint(K.accent)
 
                 HStack {
                     Text(formatTime(seeking ? seekTarget : controller.position))
@@ -141,67 +153,75 @@ struct PlayerView: View {
                     Text(formatTime(controller.duration))
                 }
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.horizontal)
+                .foregroundStyle(.white.opacity(0.75))
             }
 
-            // Transport + menus.
-            HStack(spacing: 16) {
-                menuButton(system: "captions.bubble", label: "字幕") {
-                    subtitleMenu
+            HStack(spacing: 8) {
+                playerMenu(system: "captions.bubble", label: "字幕") { subtitleMenu }
+                transportButton(system: "gobackward.10", label: "快退 10 秒", size: 25) {
+                    controller.skip(by: -10)
                 }
-                Button { controller.skip(by: -10) } label: {
-                    Image(systemName: "gobackward.10")
-                        .font(.system(size: 28))
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-                .accessibilityLabel("快退10秒")
-
                 Button { controller.togglePlayback() } label: {
                     Image(systemName: controller.isPaused ? "play.circle.fill" : "pause.circle.fill")
-                        .font(.system(size: 46))
-                        .frame(minWidth: 44, minHeight: 44)
+                        .font(.system(size: 44))
+                        .foregroundStyle(.white)
+                        .frame(width: 56, height: 56)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.white)
                 .accessibilityLabel(controller.isPaused ? "播放" : "暂停")
-
-                Button { controller.skip(by: 10) } label: {
-                    Image(systemName: "goforward.10")
-                        .font(.system(size: 28))
-                        .frame(minWidth: 44, minHeight: 44)
+                transportButton(system: "goforward.10", label: "快进 10 秒", size: 25) {
+                    controller.skip(by: 10)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-                .accessibilityLabel("快进10秒")
-
-                menuButton(system: "gearshape", label: "设置") {
-                    settingsMenu
-                }
+                playerMenu(system: "slider.horizontal.3", label: "设置") { settingsMenu }
             }
+            .frame(maxWidth: 520)
+            .frame(maxWidth: .infinity)
 
-            Text(controller.statusText)
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.6))
+            if showDiagnostics {
+                Text(controller.statusText)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .textSelection(.enabled)
+            }
         }
-        .padding(.bottom, 24)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showControls)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .padding(.bottom, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color.black.opacity(0.62))
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
+        }
+        .padding(.horizontal, landscape ? 40 : 12)
+        .padding(.bottom, landscape ? 18 : 26)
     }
 
-    private func menuButton<Content: View>(system: String, label: String, @ViewBuilder content: () -> Content) -> some View {
-        Menu {
-            content()
-        } label: {
-            VStack(spacing: 2) {
+    private func transportButton(system: String, label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func playerMenu<Content: View>(system: String, label: String, @ViewBuilder content: () -> Content) -> some View {
+        Menu { content() } label: {
+            VStack(spacing: 3) {
                 Image(systemName: system)
-                    .font(.system(size: 22))
+                    .font(.system(size: 20, weight: .semibold))
                 Text(label)
                     .font(.caption2)
             }
-            .frame(minWidth: 44, minHeight: 44)
             .foregroundStyle(.white)
+            .frame(width: 52, height: 52)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -217,22 +237,25 @@ struct PlayerView: View {
                 Button {
                     controller.selectSubtitle(track)
                 } label: {
-                    Label(
-                        track.displayLabel,
-                        systemImage: controller.selectedSubtitleID == track.id ? "checkmark" : ""
-                    )
+                    Label(track.displayLabel, systemImage: controller.selectedSubtitleID == track.id ? "checkmark" : "")
                 }
             }
             if !controller.externalSubtitles.isEmpty {
                 Section("服务器外挂字幕") {
                     ForEach(controller.externalSubtitles, id: \.index) { stream in
-                        Button {
-                            controller.loadExternalSubtitle(stream)
-                        } label: {
+                        Button { controller.loadExternalSubtitle(stream) } label: {
                             Label(stream.displayTitle ?? stream.language ?? "轨道 \(stream.index)",
                                   systemImage: "arrow.down.circle")
                         }
                     }
+                }
+            }
+            Section("字幕大小") {
+                Button { subtitleSize = max(14, subtitleSize - 2) } label: {
+                    Label("缩小", systemImage: "textformat.size.smaller")
+                }
+                Button { subtitleSize = min(34, subtitleSize + 2) } label: {
+                    Label("放大", systemImage: "textformat.size.larger")
                 }
             }
         }
@@ -242,9 +265,7 @@ struct PlayerView: View {
         Group {
             Section("播放速度") {
                 ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
-                    Button {
-                        controller.setRate(rate)
-                    } label: {
+                    Button { controller.setRate(rate) } label: {
                         Label(String(format: "%.2gx", rate),
                               systemImage: controller.playbackRate == rate ? "checkmark" : "")
                     }
@@ -256,9 +277,7 @@ struct PlayerView: View {
                           systemImage: controller.isMuted ? "speaker.slash" : "speaker.wave.2")
                 }
                 ForEach([0, 25, 50, 75, 100], id: \.self) { level in
-                    Button {
-                        controller.setVolume(Double(level))
-                    } label: {
+                    Button { controller.setVolume(Double(level)) } label: {
                         Label("\(level)%", systemImage: controller.volume == Double(level) ? "checkmark" : "")
                     }
                 }
@@ -266,18 +285,21 @@ struct PlayerView: View {
             if !controller.audioTracks.isEmpty {
                 Section("音轨") {
                     ForEach(controller.audioTracks) { track in
-                        Button {
-                            controller.player.selectTrack(track.id)
-                        } label: {
+                        Button { controller.player.selectTrack(track.id) } label: {
                             Label(track.displayLabel, systemImage: track.isSelected ? "checkmark" : "")
                         }
                     }
                 }
             }
+            Section("其他") {
+                Button { showDiagnostics.toggle() } label: {
+                    Label(showDiagnostics ? "隐藏诊断信息" : "显示诊断信息", systemImage: "ladybug")
+                }
+            }
         }
     }
 
-    // MARK: - Helpers
+    // MARK: - Behaviour
 
     private func toggleControls() {
         showControls.toggle()
@@ -325,10 +347,9 @@ struct PlayerView: View {
                 mediaSourceID: mediaID,
                 playSessionID: info.playSessionID ?? meta.playSessionID
             )
-            let startSeconds = Double(meta.resumeTicks) / 1e7
             controller.play(
                 url: url,
-                startSeconds: startSeconds,
+                startSeconds: Double(meta.resumeTicks) / 1e7,
                 client: client,
                 session: session,
                 externalSubtitles: meta.subtitleStreams

@@ -70,8 +70,15 @@ struct JFItem: Codable, Sendable {
     let officialRating: String?
     let genres: [String]?
     let dateCreated: String?
+    let premiereDate: String?
+    let productionYear: Int?
+    let originalTitle: String?
+    let taglines: [String]?
     let indexNumber: Int?
     let parentIndexNumber: Int?
+    let episodeCount: Int?
+    let people: [JFPerson]?
+    let studios: [JFName]?
     let userData: JFUserData?
     let mediaSources: [JFMediaSource]?
     let mediaStreams: [JFMediaStream]?
@@ -92,8 +99,15 @@ struct JFItem: Codable, Sendable {
         case officialRating = "OfficialRating"
         case genres = "Genres"
         case dateCreated = "DateCreated"
+        case premiereDate = "PremiereDate"
+        case productionYear = "ProductionYear"
+        case originalTitle = "OriginalTitle"
+        case taglines = "Taglines"
         case indexNumber = "IndexNumber"
         case parentIndexNumber = "ParentIndexNumber"
+        case episodeCount = "EpisodeCount"
+        case people = "People"
+        case studios = "Studios"
         case userData = "UserData"
         case mediaSources = "MediaSources"
         case mediaStreams = "MediaStreams"
@@ -116,12 +130,6 @@ struct JFItem: Codable, Sendable {
         return "S\(parentIndexNumber ?? 0) · E\(ep) · \(name)"
     }
 
-    /// Year from the server's DateCreated (ISO 8601). Never derived locally.
-    var year: String? {
-        guard let dateCreated, dateCreated.count >= 4 else { return nil }
-        return String(dateCreated.prefix(4))
-    }
-
     /// Primary image tag: fall back to the series image for episodes so the
     /// continue-watching row shows real artwork instead of a gray placeholder.
     var artworkTag: String? {
@@ -131,7 +139,55 @@ struct JFItem: Codable, Sendable {
     var backdropTag: String? {
         backdropImageTags?.first ?? imageTags?["Backdrop"]
     }
+
+    // MARK: - Type-aware presentation (server field `Type` is the authority)
+
+    var isSeries: Bool { type == "Series" }
+    var isMovie: Bool { type == "Movie" }
+    var isEpisode: Bool { type == "Episode" }
+    var isSeason: Bool { type == "Season" }
+
+    /// Year from the server's ProductionYear, falling back to DateCreated.
+    var year: String? {
+        if let productionYear { return String(productionYear) }
+        guard let dateCreated, dateCreated.count >= 4 else { return nil }
+        return String(dateCreated.prefix(4))
+    }
+
+    var durationText: String? {
+        guard let ticks = runTimeTicks, ticks > 0 else { return nil }
+        let minutes = Int(Double(ticks) / 1e7 / 60)
+        if minutes >= 60 { return "\(minutes / 60) 小时 \(minutes % 60) 分钟" }
+        return "\(minutes) 分钟"
+    }
+
+    /// Episode still / series backdrop / primary artwork, in that order.
+    var episodeStillTag: String? {
+        primaryImageTag ?? imageTags?["Primary"] ?? seriesPrimaryImageTag
+    }
 }
+
+struct JFPerson: Codable, Sendable {
+    let name: String?
+    let role: String?
+    let primaryImageTag: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name = "Name"
+        case role = "Role"
+        case primaryImageTag = "PrimaryImageTag"
+    }
+}
+
+struct JFName: Codable, Sendable {
+    let name: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name = "Name"
+    }
+}
+
+extension JFItem: Identifiable {}
 
 struct JFUserData: Codable, Sendable {
     let playbackPositionTicks: Int64?

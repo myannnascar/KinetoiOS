@@ -1,11 +1,9 @@
 import SwiftUI
 
-/// Sign-in screen. Layout follows Apple HIG: labeled fields with a hint, a
-/// secure field for the password, evenly spaced vertical fields, a prominent
-/// primary button with an activity indicator, and semantic colors/fonts that
-/// adapt to light/dark and Dynamic Type. The card uses a *standard* material
-/// (not Liquid Glass) because it lives in the content layer — see
-/// APPLE_DESIGN_STANDARD.md / materials.md.
+/// Sign-in screen in the same cinematic language as the library: one dark
+/// surface, a single accent, generous breathing room, and an unobstructed
+/// primary action. Fields keep persistent labels and hints (Apple HIG), the
+/// password stays secure, and every target is at least 44pt tall.
 struct ConnectView: View {
     @ObservedObject var state: AppState
     @State private var server = ""
@@ -18,78 +16,80 @@ struct ConnectView: View {
     var body: some View {
         GeometryReader { geo in
             ScrollView {
-                VStack(spacing: 28) {
-                    brandHeader
-                    formCard
-                        .frame(maxWidth: 460)
-                    if let message {
-                        errorBanner(message)
-                            .frame(maxWidth: 460)
-                    }
-                    Spacer(minLength: 12)
+                VStack(spacing: 26) {
+                    backgroundGlow
+                    brand
+                    form
+                    if let message { errorBanner(message) }
+                    Spacer(minLength: 8)
                     footer
                 }
                 .padding(.horizontal, 24)
-                .padding(.vertical, 32)
-                .frame(maxWidth: .infinity, minHeight: geo.size.height - 32)
+                .padding(.vertical, 28)
+                .frame(maxWidth: 520, minHeight: geo.size.height - 28)
+                .frame(maxWidth: .infinity)
             }
         }
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .background(K.background.ignoresSafeArea())
         .onAppear { server = state.baseURL }
     }
 
-    // MARK: - Brand
-
-    private var brandHeader: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [.accentColor, .accentColor.opacity(0.55)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 84, height: 84)
-                    .shadow(color: .accentColor.opacity(0.35), radius: 18, y: 8)
-                Image(systemName: "play.rectangle.fill")
-                    .font(.system(size: 38, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .symbolRenderingMode(.hierarchical)
-                    .offset(x: 1)
-            }
-            VStack(spacing: 4) {
-                Text("Kineto")
-                    .font(.largeTitle.bold())
-                Text("你的私人影库")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
+    private var backgroundGlow: some View {
+        ZStack {
+            LinearGradient(
+                colors: [K.violet.opacity(0.30), .clear, K.accent.opacity(0.16)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .frame(height: 260)
+            .blur(radius: 40)
         }
-        .padding(.top, 8)
+        .frame(height: 0)
     }
 
-    // MARK: - Form
+    private var brand: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(K.brandGradient)
+                    .frame(width: 76, height: 76)
+                    .shadow(color: K.violet.opacity(0.45), radius: 24, y: 10)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(K.background)
+                    .offset(x: 2)
+            }
+            Text("Kineto")
+                .font(.system(size: 34, weight: .bold, design: .rounded))
+                .foregroundStyle(K.text)
+            Text("让每一部收藏，都有舒适的观看体验")
+                .font(.subheadline)
+                .foregroundStyle(K.textMuted)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.top, 44)
+    }
 
-    private var formCard: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            LabeledField(
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("连接服务器")
+                .font(.headline)
+                .foregroundStyle(K.text)
+
+            DarkField(
                 title: "服务器地址",
                 systemImage: "server.rack",
                 placeholder: "192.168.1.10:8096",
                 text: $server,
-                keyboard: .URL,
-                autocapitalization: .never
+                keyboard: .URL
             )
-            LabeledField(
+            DarkField(
                 title: "用户名",
                 systemImage: "person.fill",
                 placeholder: "用户名",
-                text: $username,
-                autocapitalization: .never
+                text: $username
             )
-            LabeledField(
+            DarkField(
                 title: "密码",
                 systemImage: "lock.fill",
                 placeholder: "密码",
@@ -101,55 +101,48 @@ struct ConnectView: View {
                 Task { await connect() }
             } label: {
                 HStack(spacing: 10) {
-                    if connecting {
-                        ProgressView()
-                            .tint(.white)
-                    }
-                    Text(connecting ? "连接中…" : "连接")
-                        .font(.headline)
+                    if connecting { ProgressView().tint(K.background) }
+                    Text(connecting ? "正在连接…" : "进入影库")
+                        .font(.headline.weight(.bold))
                 }
+                .foregroundStyle(K.background)
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: 44)
+                .frame(minHeight: 52)
+                .background(K.brandGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .opacity(connecting ? 0.75 : 1)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(.plain)
             .disabled(connecting || server.isEmpty || username.isEmpty || password.isEmpty)
-            .padding(.top, 4)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: connecting)
         }
-        .padding(24)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(22)
+        .background(K.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(.quaternary, lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(K.hairline, lineWidth: 0.5)
         }
     }
-
-    // MARK: - Feedback
 
     private func errorBanner(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
+                .foregroundStyle(.orange)
             Text(text)
                 .font(.footnote)
-                .foregroundStyle(.primary)
+                .foregroundStyle(K.text)
                 .textSelection(.enabled)
             Spacer(minLength: 0)
         }
         .padding(14)
-        .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: message)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var footer: some View {
         Text("连接到你的 Jellyfin 服务器开始观看")
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(K.textFaint)
             .multilineTextAlignment(.center)
     }
-
-    // MARK: - Action
 
     private func connect() async {
         connecting = true
@@ -168,7 +161,6 @@ struct ConnectView: View {
         }
     }
 
-    /// Keep the on-screen error human-readable; raw JFError is a developer string.
     private func friendlyMessage(_ error: Error) -> String {
         if let jf = error as? JFError {
             switch jf {
@@ -186,22 +178,19 @@ struct ConnectView: View {
     }
 }
 
-/// A labeled text field with a leading symbol icon. HIG: show a persistent
-/// label plus a hint, use a secure field for passwords, and keep a 44pt target.
-private struct LabeledField: View {
+private struct DarkField: View {
     let title: String
     let systemImage: String
     let placeholder: String
     @Binding var text: String
     var secure: Bool = false
     var keyboard: UIKeyboardType = .default
-    var autocapitalization: TextInputAutocapitalization = .never
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(title, systemImage: systemImage)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(K.textMuted)
             Group {
                 if secure {
                     SecureField(placeholder, text: $text)
@@ -209,11 +198,17 @@ private struct LabeledField: View {
                     TextField(placeholder, text: $text)
                 }
             }
-            .textFieldStyle(.roundedBorder)
-            .textInputAutocapitalization(autocapitalization)
-            .autocorrectionDisabled()
+            .foregroundStyle(K.text)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
+            .background(K.backgroundSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(K.hairline, lineWidth: 0.5)
+            }
             .keyboardType(keyboard)
-            .frame(minHeight: 44)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
         }
     }
 }
