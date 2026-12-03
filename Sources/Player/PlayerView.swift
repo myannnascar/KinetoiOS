@@ -56,6 +56,10 @@ struct PlayerView: View {
     @State private var dragStart: Double = 0
     @State private var boostBase: Double?
     @State private var boostReleasedAt: Date?
+    /// Held-down timer. `onLongPressGesture`'s `perform` fires when the
+    /// gesture *ends* (on release), not when minimumDuration elapses — using
+    /// it to start the boost inverted the behaviour. Pressing state drives it.
+    @State private var boostPressTask: Task<Void, Never>?
 
     @State private var countdown: Int?
     @State private var countdownTask: Task<Void, Never>?
@@ -572,10 +576,10 @@ struct PlayerView: View {
             .frame(maxHeight: maxListHeight)
         }
         .frame(width: capsuleWidth)
-        // iOS 26+ Liquid Glass: `.clear` is the documented variant for
-        // components floating over media (HIG materials.md). The system
-        // handles legibility; no hand-rolled material or dimming overlay.
+        // HIG materials.md: regular glass keeps text legible on a text-heavy
+        // popover; the system supplies contrast, no hand-rolled dimming.
         .modifier(GlassCapsuleShape())
+        .environment(\.colorScheme, .dark)
     }
 
     @ViewBuilder
@@ -678,19 +682,37 @@ struct PlayerView: View {
                 }
             )
             .simultaneousGesture(verticalDrag(size: size))
-            // `perform` runs when the long press *completes* (finger held for
-            // minimumDuration); `onPressingChanged` fires on touch-down, so it
-            // must only ever be used to end the boost, never to start it. Using
-            // the pressing callback to begin is what made a light tap jump to 3x.
+            // `perform` fires when the gesture ENDS (on release), so it cannot
+            // start a hold-to-boost. Instead: on touch-down start a timer for
+            // the hold duration and begin boosting only if the finger is still
+            // down then; on release, cancel the timer and restore immediately.
             .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 30) {
-                beginBoost()
+                // Deliberately empty — see onPressingChanged.
             } onPressingChanged: { pressing in
-                if !pressing { endBoost() }
+                if pressing {
+                    boostPressTask?.cancel()
+                    boostPressTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(400))
+                        guard !Task.isCancelled else { return }
+                        beginBoost()
+                    }
+                } else {
+                    boostPressTask?.cancel()
+                    boostPressTask = nil
+                    endBoost()
+                }
             }
     }
 
     /// One tap toggles the chrome, two taps seek ±10s on the tapped side.
     private func handleTap(at location: CGPoint, size: CGSize) {
+        // HIG popovers.md: a popover closes when people tap outside its bounds.
+        // Dismiss immediately — never wait out the double-tap judgement window
+        // (that delay was what made dismissal feel ~1s late).
+        if panel != nil {
+            closePanel()
+            return
+        }
         // A long press that completed also ends as a "tap" on release; ignore
         // both the release window and the boost itself.
         guard boostBase == nil, !tapIsFromBoostRelease() else { return }
@@ -972,20 +994,20 @@ struct PlayerView: View {
     /// load: the video surface is only created once the geometry is settled,
     /// which is what keeps the old "rotate then black screen" bug away.
     ///
-    /// A full-screen cover animates in, and UIKit can deny geometry requests
-    /// during that animation. Retry across the presentation window, checking
-    /// the *actual* scene geometry, until landscape is confirmed. All attempts
-    /// finish before the stream opens, so mpv never rebuilds its surface.
+    /// Ask for landscape exactly once. `setNeedsUpdateOfSupportedInterface-
+    /// Orientations` animates the rotation by default (Apple docs); repeated
+    /// geometry requests cancel that animation and cause a visible snap.
+    /// The request happens before the stream opens, so mpv never rebuilds its
+    /// surface mid-playback. Syncing the icon after the rotation settles is
+    /// handled by the geometry observer in `body`.
     private func begin() async {
         OrientationController.lock(.landscapeRight)
         syncOrientation()
+        // Reflect the settled geometry in the toggle icon only — this never
+        // requests geometry again, so the system rotation animation runs.
         Task { @MainActor in
-            for delay in [120, 300, 600, 1000] {
-                try? await Task.sleep(for: .milliseconds(delay))
-                guard !Task.isCancelled else { return }
-                if OrientationController.isLandscape { break }
-                OrientationController.lock(.landscapeRight)
-            }
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
             syncOrientation()
         }
         await Task.yield()
@@ -1204,8 +1226,13 @@ struct GlassCapsuleShape: ViewModifier {
     func body(content: Content) -> some View {
         Group {
             if #available(iOS 26.0, *) {
+                // HIG materials.md: use the *regular* variant "when components
+                // have a significant amount of text, such as ... popovers" —
+                // it blurs and adjusts background luminosity for legibility.
+                // `.clear` is for components with little or no text over media;
+                // on this text-heavy list it washed the labels out.
                 content.glassEffect(
-                    .clear,
+                    .regular,
                     in: RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
                 )
             } else {

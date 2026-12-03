@@ -10,11 +10,14 @@ import UIKit
 /// `UIWindowScene.requestGeometryUpdate` only *asks* — it cannot override a
 /// closed gate.
 ///
-/// M4-12 asked only the VC gate via `requestGeometryUpdate` while the player
-/// was presented as a `.sheet`. A page sheet doesn't fill the window on iPhone,
-/// so the VC gate never applied and the request was denied. This revision
-/// opens the app gate through `AppDelegate.supportedInterfaceOrientationsFor`
-/// and presents the player with `.fullScreenCover`, so both gates agree.
+/// The player is presented with `.fullScreenCover` so its controller fills the
+/// window, and `AppDelegate` opens the app-level gate via `allowedMask`.
+///
+/// Animation: Apple's `setNeedsUpdateOfSupportedInterfaceOrientations()` docs
+/// say "By default, this method animates any changes to orientation."
+/// Therefore geometry is requested **once, only when the mask changes**.
+/// Repeated requests (the M4-13 retry loop) re-applied geometry each time and
+/// cut the system rotation animation into an instant, flash-like snap.
 enum OrientationController {
     /// Guarded because the app delegate is called on UIKit's callback thread.
     private static let maskLock = NSLock()
@@ -30,12 +33,14 @@ enum OrientationController {
     @MainActor
     static func lock(_ orientation: UIInterfaceOrientationMask) {
         maskLock.lock()
+        let changed = storedMask != orientation
         storedMask = orientation
         maskLock.unlock()
 
-        guard let scene = activeScene else { return }
-        // Notify the root controller *before* requesting geometry — the app
-        // delegate mask changed, so the system must re-evaluate it.
+        // Only ask for a geometry change when the mask actually changed:
+        // re-requesting an already-active orientation cancels the in-flight
+        // rotation animation and produces a visible snap.
+        guard changed, let scene = activeScene else { return }
         scene.windows.first(where: { $0.isKeyWindow })?.rootViewController?
             .setNeedsUpdateOfSupportedInterfaceOrientations()
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation)) { error in
