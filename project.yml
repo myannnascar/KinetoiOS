@@ -1,0 +1,29 @@
+name: KinetoiOS
+options:
+  bundleIdPrefix: app.kineto
+  deploymentTarget:
+    iOS: 18.0
+  groupSortPosition: top
+
+packages:
+  MPVUI:
+    url: https://github.com/LePips/MPVUI
+    exactVersion: 0.11.0
+
+targets:
+  KinetoiOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.kineto.ios
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: Sources/Info.plist
+    dependencies:
+      - package: MPVUI
+        product: MPVUI

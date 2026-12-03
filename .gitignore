@@ -1,0 +1,22 @@
+# Xcode
+*.xcodeproj/
+*.xcworkspace/
+build/
+DerivedData/
+*.xcuserdatad/
+xcuserdata/
+.DS_Store
+
+# SwiftPM
+.build/
+
+# Local agent / progress docs (not source)
+AGENTS.md
+APPLE_DESIGN_STANDARD.md
+PROJECT_STATE.md
+**/SPEC.md
+.codebuddy/
+.workbuddy/
+.vscode/
+tmp/
+.dbgs/
