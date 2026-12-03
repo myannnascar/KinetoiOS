@@ -20,4 +20,7 @@ PROJECT_STATE.md
 .vscode/
 tmp/
 tmp-*/
+ipa-out/
+*.ipa
+*-ipa.zip
 .dbgs/
