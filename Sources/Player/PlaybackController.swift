@@ -9,6 +9,10 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published private(set) var errorMessage: String?
 
+    func fail(_ message: String) {
+        errorMessage = message
+    }
+
     /// The single player instance rendered by MPVVideoView.
     let player = MPVPlayer()
     private var client: JFClient?

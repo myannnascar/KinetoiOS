@@ -62,7 +62,7 @@ struct PlayerView: View {
             let meta = try await client.itemMeta(id: item.id)
             let mediaID = info.mediaSources?.first?.id ?? meta.mediaSourceID
             guard let url = URL(string: client.streamURL(itemID: item.id, mediaSourceID: mediaID)) else {
-                controller.errorMessage = "Invalid stream URL"
+                controller.fail("Invalid stream URL")
                 return
             }
             let session = JFSession(
@@ -73,7 +73,7 @@ struct PlayerView: View {
             let startSeconds = Double(meta.resumeTicks) / 1e7
             controller.play(url: url, startSeconds: startSeconds, client: client, session: session)
         } catch {
-            controller.errorMessage = "\(error)"
+            controller.fail("\(error)")
         }
     }
 }
