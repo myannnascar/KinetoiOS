@@ -110,7 +110,7 @@ final class PlaybackController: ObservableObject {
             guard let self else { return }
             try? await client.reportStart(session: session, ticks: Self.ticks(startSeconds))
             try? await Task.sleep(for: .milliseconds(600))
-            await self.autoSelectExternalSubtitleIfNeeded()
+            self.autoSelectExternalSubtitleIfNeeded()
         }
         startPump()
     }

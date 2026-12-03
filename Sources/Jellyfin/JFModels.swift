@@ -126,7 +126,7 @@ struct JFItem: Codable, Sendable {
     var shortTitle: String { seriesName ?? name }
 
     var subtitleLine: String? {
-        guard let series = seriesName, let ep = indexNumber else { return nil }
+        guard let ep = indexNumber, seriesName != nil else { return nil }
         return "S\(parentIndexNumber ?? 0) · E\(ep) · \(name)"
     }
 
@@ -188,6 +188,11 @@ struct JFName: Codable, Sendable {
 }
 
 extension JFItem: Identifiable {}
+
+extension JFItem: Hashable {
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+    static func == (lhs: JFItem, rhs: JFItem) -> Bool { lhs.id == rhs.id }
+}
 
 struct JFUserData: Codable, Sendable {
     let playbackPositionTicks: Int64?
