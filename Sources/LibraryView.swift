@@ -1,493 +1,88 @@
 import SwiftUI
 
-/// Home. Categories, names and artwork are all server-driven (`/UserViews`).
-/// The screen is one continuous cinematic surface: a rotating full-screen
-/// backdrop, text and controls floating on it, and every section living on the
-/// same canvas instead of inside a separate card.
+/// Home entry point: owns the Jellyfin data and hands a plain `HomeModel` to
+/// `HomeScreenView`, which does all of the layout.
 struct LibraryView: View {
     let client: JFClient
     @ObservedObject var state: AppState
 
-    @State private var views: [JFLibraryView] = []
-    @State private var resume: [JFItem] = []
-    @State private var upNext: [JFItem] = []
-    @State private var sectionItems: [String: [JFItem]] = [:]
-    @State private var heroItems: [JFItem] = []
-    @State private var heroSelection = 0
-    @State private var selectedViewID: String?
+    @State private var model = HomeModel()
     @State private var detailItem: JFItem?
     @State private var collection: JFLibraryView?
     @State private var playing: JFItem?
     @State private var searchPresented = false
-    @State private var message: String?
-    @State private var loading = true
+    @State private var confirmSignOut = false
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                CinematicBackdrop(
-                    urls: backdropURLs,
-                    selection: $heroSelection,
-                    topScrim: 0.36,
-                    bottomScrim: 0.99
-                )
-                .ignoresSafeArea()
-
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 34) {
-                        heroOverlay
-                        libraryFilter
-
-                        if selectedViewID == nil && !resume.isEmpty {
-                            carousel(title: "继续观看", subtitle: "接着上次的位置", items: resume, style: .landscape)
-                        }
-                        if selectedViewID == nil && !upNext.isEmpty {
-                            carousel(title: "接下来观看", subtitle: "服务器的下一集", items: upNext, style: .landscape)
-                        }
-
-                        if let selectedView {
-                            if let items = sectionItems[selectedView.id], !items.isEmpty {
-                                carousel(
-                                    title: selectedView.name,
-                                    subtitle: Self.typeLabel(selectedView.collectionType),
-                                    items: items,
-                                    style: selectedView.collectionType == "movies" ? .portrait : .landscape,
-                                    view: selectedView
-                                )
-                            }
-                        } else {
-                            ForEach(views) { view in
-                                if let items = sectionItems[view.id], !items.isEmpty {
-                                    carousel(
-                                        title: view.name,
-                                        subtitle: Self.typeLabel(view.collectionType),
-                                        items: items,
-                                        style: view.collectionType == "movies" ? .portrait : .landscape,
-                                        view: view
-                                    )
-                                }
-                            }
-                        }
-
-                        if let message { errorCard(message) }
-                        if views.isEmpty && resume.isEmpty && upNext.isEmpty && !loading {
-                            emptyCard
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, K.pagePadding)
-                    .padding(.top, 122)
-                    .padding(.bottom, 60)
-                }
-                .frame(maxWidth: .infinity)
-                .refreshable { await load() }
-
-                if loading && views.isEmpty {
-                    ZStack {
-                        K.background.ignoresSafeArea()
-                        VStack(spacing: 14) {
-                            ProgressView().tint(K.accent)
-                            Text("正在整理你的影库…")
-                                .font(.footnote)
-                                .foregroundStyle(K.textMuted)
-                        }
-                    }
-                }
-            }
-            .overlay(alignment: .top) { topBar }
+            HomeScreenView(
+                model: model,
+                imageURL: artwork,
+                onPlay: { playing = $0 },
+                onOpen: { detailItem = $0 },
+                onShowAll: { collection = $0 },
+                onSearch: { searchPresented = true },
+                onProfile: { confirmSignOut = true },
+                onRefresh: { await load() }
+            )
+            #if os(iOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #endif
             .navigationDestination(item: $detailItem) { item in
                 DetailView(item: item, client: client)
             }
             .navigationDestination(item: $collection) { view in
-                CollectionView(view: view, client: client, onSelect: open)
+                CollectionView(view: view, client: client)
             }
             .sheet(item: $playing) { item in
                 PlayerView(item: item, client: client)
             }
             .sheet(isPresented: $searchPresented) {
-                SearchView(client: client, onSelect: open)
+                SearchView(client: client) { item in
+                    searchPresented = false
+                    detailItem = item
+                }
+            }
+            .confirmationDialog("账号", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) { state.logout() }
+                Button("取消", role: .cancel) {}
             }
         }
         .task { await load() }
     }
 
-    // MARK: - Chrome
+    // MARK: - Artwork
 
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("KINETO")
-                    .font(.headline.weight(.black))
-                    .foregroundStyle(K.text)
-                    .kerning(2.4)
-                Text("PRIVATE CINEMA")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(K.accent)
-                    .kerning(1.8)
+    private func artwork(_ item: JFItem, _ kind: ArtworkKind, _ width: Int) -> URL? {
+        switch kind {
+        case .primary:
+            guard let tag = item.artworkTag else { return nil }
+            return URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: width))
+        case .backdrop:
+            if let tag = item.backdropTag {
+                return URL(string: client.imageURL(itemID: item.id, imageType: "Backdrop", tag: tag, width: width))
             }
-            Spacer()
-            IconButton(system: "magnifyingglass", label: "搜索") { searchPresented = true }
-            Menu {
-                Button(role: .destructive) { state.logout() } label: {
-                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-            } label: {
-                Image(systemName: "person.crop.circle")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(K.text)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .background(Circle().fill(.ultraThinMaterial))
-                    .overlay { Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7) }
-            }
-        }
-        .padding(.horizontal, K.pagePadding)
-        .padding(.top, 10)
-    }
-
-    // MARK: - Immersive hero
-
-    @ViewBuilder
-    private var heroOverlay: some View {
-        if let heroItem {
-            VStack(alignment: .leading, spacing: 15) {
-                Label(((heroItem.userData?.playbackPositionTicks ?? 0) > 0) ? "继续观看" : "为你推荐",
-                      systemImage: "sparkles")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(K.accent)
-
-                Text(heroItem.shortTitle)
-                    .font(.system(size: 36, weight: .heavy, design: .rounded))
-                    .foregroundStyle(K.text)
-                    .lineLimit(2)
-                    .shadow(color: .black.opacity(0.55), radius: 12, y: 4)
-
-                HStack(spacing: 9) {
-                    if let year = heroItem.year { pill(year) }
-                    if let rating = heroItem.communityRating, rating > 0 {
-                        pill("★ \(String(format: "%.1f", rating))")
-                    }
-                    if let genre = heroItem.genres?.first { pill(genre) }
-                }
-
-                if let overview = heroItem.overview, !overview.isEmpty {
-                    Text(overview)
-                        .font(.footnote)
-                        .foregroundStyle(K.textMuted)
-                        .lineLimit(2)
-                }
-
-                HStack(spacing: 12) {
-                    PrimaryAction(title: progressText(heroItem), compact: true) { open(heroItem) }
-                    Button { detailItem = heroItem } label: {
-                        Text("详情")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(K.text)
-                            .padding(.horizontal, 20)
-                            .frame(minHeight: 44)
-                            .glassCapsule()
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 4)
-
-                BackdropDots(count: backdropURLs.count, selection: heroSelection)
-                    .padding(.top, 8)
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("你的私人影库")
-                    .font(.system(size: 34, weight: .heavy, design: .rounded))
-                    .foregroundStyle(K.text)
-                Text(loading ? "正在读取服务器…" : "服务器上还没有可观看的内容。")
-                    .font(.footnote)
-                    .foregroundStyle(K.textMuted)
-            }
-            .frame(maxWidth: .infinity, minHeight: 280, alignment: .bottomLeading)
-        }
-    }
-
-    private func pill(_ text: String) -> some View {
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(K.textMuted)
-            .padding(.horizontal, 11)
-            .frame(minHeight: 28)
-            .background(Capsule().fill(Color.white.opacity(0.10)))
-            .overlay { Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6) }
-    }
-
-    private var heroItem: JFItem? {
-        guard !heroItems.isEmpty else { return nil }
-        return heroItems[heroSelection % heroItems.count]
-    }
-
-    private var backdropURLs: [URL] {
-        var result: [URL] = []
-        var seen = Set<String>()
-        for item in heroItems {
-            guard let url = heroImageURL(item), seen.insert(url.absoluteString).inserted else { continue }
-            result.append(url)
-            if result.count >= 8 { break }
-        }
-        return result
-    }
-
-    private func heroImageURL(_ item: JFItem) -> URL? {
-        guard let tag = item.backdropTag ?? item.artworkTag else { return nil }
-        let type = item.backdropTag != nil ? "Backdrop" : "Primary"
-        return URL(string: client.imageURL(itemID: item.id, imageType: type, tag: tag, width: 1600))
-    }
-
-    // MARK: - Server library filter (merged into the home layout)
-
-    private var selectedView: JFLibraryView? {
-        guard let selectedViewID else { return nil }
-        return views.first { $0.id == selectedViewID }
-    }
-
-    private var libraryFilter: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                filterChip("全部", id: nil)
-                ForEach(views) { view in
-                    filterChip(view.name, id: view.id)
-                }
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func filterChip(_ title: String, id: String?) -> some View {
-        let active = selectedViewID == id
-        return Button { selectedViewID = id } label: {
-            HStack(spacing: 6) {
-                if let id, let view = views.first(where: { $0.id == id }) {
-                    Image(systemName: view.fallbackSymbol)
-                        .font(.caption)
-                }
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-            }
-            .foregroundStyle(active ? K.background : K.textMuted)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 40)
-            .background(
-                Capsule().fill(active ? Color.white : Color.white.opacity(0.09))
-            )
-            .overlay {
-                Capsule().strokeBorder(Color.white.opacity(active ? 0 : 0.12), lineWidth: 0.6)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Carousels
-
-    private enum CardStyle { case landscape, portrait }
-
-    @ViewBuilder
-    private func carousel(
-        title: String,
-        subtitle: String?,
-        items: [JFItem],
-        style: CardStyle,
-        view: JFLibraryView? = nil
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SectionHeading(
-                title: title,
-                subtitle: subtitle,
-                actionTitle: view == nil ? nil : "全部"
-            ) {
-                if let view { collection = view }
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 14) {
-                    ForEach(items) { item in
-                        card(item, style: style)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    @ViewBuilder
-    private func card(_ item: JFItem, style: CardStyle) -> some View {
-        let width: CGFloat = style == .portrait ? 146 : 244
-        let height: CGFloat = style == .portrait ? 218 : 137
-        let progress = Self.progressFraction(item)
-
-        Button { open(item) } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                ZStack(alignment: .bottomLeading) {
-                    Artwork(url: cardURL(item))
-                        .frame(width: width, height: height)
-                        .clipped()
-
-                    LinearGradient(
-                        colors: [.clear, Color.black.opacity(0.72)],
-                        startPoint: .center,
-                        endPoint: .bottom
-                    )
-
-                    if let rating = item.communityRating, rating > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "star.fill")
-                            Text(String(format: "%.1f", rating))
-                        }
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(K.text)
-                        .padding(.horizontal, 9)
-                        .frame(minHeight: 24)
-                        .glassCapsule()
-                        .padding(10)
-                    }
-
-                    if progress > 0 {
-                        ProgressLine(fraction: progress, height: 3)
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 9)
-                    }
-                }
-                .frame(width: width, height: height)
-                .clipShape(RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
-                }
-                .shadow(color: .black.opacity(0.42), radius: 14, y: 7)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.shortTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(K.text)
-                        .lineLimit(1)
-                    Text(item.subtitleLine ?? item.year ?? item.type)
-                        .font(.caption)
-                        .foregroundStyle(K.textMuted)
-                        .lineLimit(1)
-                }
-                .frame(width: width, alignment: .leading)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(item.displayTitle)
-    }
-
-    private func cardURL(_ item: JFItem) -> URL? {
-        guard let tag = item.artworkTag ?? item.backdropTag else { return nil }
-        let type = item.backdropTag != nil && tag == item.backdropTag && !item.isMovie ? "Backdrop" : "Primary"
-        return URL(string: client.imageURL(itemID: item.id, imageType: type, tag: tag, width: 520))
-    }
-
-    // MARK: - States
-
-    private func errorCard(_ text: String) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: "wifi.exclamationmark")
-                .font(.system(size: 32))
-                .foregroundStyle(K.textMuted)
-            Text("部分内容加载失败")
-                .font(.headline)
-                .foregroundStyle(K.text)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(K.textMuted)
-                .textSelection(.enabled)
-            Button("重试") { Task { await load() } }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(K.background)
-                .padding(.horizontal, 18)
-                .frame(minHeight: 44)
-                .background(Capsule().fill(Color.white))
-        }
-        .frame(maxWidth: .infinity)
-        .padding(24)
-        .glassSurface(radius: K.radiusPanel)
-    }
-
-    private var emptyCard: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "tv.and.sofa")
-                .font(.system(size: 40))
-                .foregroundStyle(K.textFaint)
-            Text("服务器上还没有可观看的内容")
-                .font(.headline)
-                .foregroundStyle(K.text)
-            Text("请先在 Jellyfin 中添加媒体库，然后下拉刷新。")
-                .font(.caption)
-                .foregroundStyle(K.textMuted)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(36)
-        .glassSurface(radius: K.radiusPanel)
-    }
-
-    // MARK: - Routing
-
-    private func open(_ item: JFItem) {
-        if item.isSeries || item.isMovie || item.isSeason {
-            detailItem = item
-        } else {
-            playing = item
-        }
-    }
-
-    // MARK: - Helpers
-
-    private func progressText(_ item: JFItem) -> String {
-        guard let position = item.userData?.playbackPositionTicks, position > 0 else {
-            return "开始播放"
-        }
-        let seconds = Double(position) / 1e7
-        let total = Int(seconds)
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        let time = h > 0
-            ? String(format: "%d:%02d:%02d", h, m, s)
-            : String(format: "%d:%02d", m, s)
-        return "继续 \(time)"
-    }
-
-    private static func progressFraction(_ item: JFItem) -> Double {
-        guard let total = item.runTimeTicks, total > 0,
-              let position = item.userData?.playbackPositionTicks, position > 0
-        else { return 0 }
-        return min(1, Double(position) / Double(total))
-    }
-
-    private static func typeLabel(_ type: String?) -> String {
-        switch type {
-        case "movies": return "电影"
-        case "tvshows": return "剧集"
-        case "music": return "音乐"
-        case "photos": return "照片"
-        case "livetv": return "直播电视"
-        default: return ""
+            guard let tag = item.artworkTag else { return nil }
+            return URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: width))
         }
     }
 
     // MARK: - Data
 
     private func load() async {
-        loading = true
-        message = nil
-        defer { loading = false }
+        if model.hero == nil { model.loading = true }
+        model.error = nil
+        defer { model.loading = false }
+
         do {
             let serverViews = try await client.views()
+
             async let resumeResult = client.resume(limit: 30)
             async let upNextResult = client.upNext(limit: 20)
-            let r = try await resumeResult
-            let u = try? await upNextResult
+            let resume = (try? await resumeResult)?.items ?? []
+            let upNext = (try? await upNextResult)?.items ?? []
 
-            resume = r.items
-            upNext = u?.items ?? []
-
-            var loaded: [String: [JFItem]] = [:]
+            var sections: [HomeSection] = []
             for view in serverViews {
                 let response = try? await client.items(
                     parentID: view.id,
@@ -495,35 +90,37 @@ struct LibraryView: View {
                     limit: 40,
                     includeTypes: Self.includeTypes(for: view.collectionType)
                 )
-                loaded[view.id] = response?.items ?? []
+                let items = response?.items ?? []
+                guard !items.isEmpty else { continue }
+                sections.append(
+                    HomeSection(
+                        id: view.id,
+                        title: view.name,
+                        subtitle: Self.typeLabel(view.collectionType),
+                        shape: view.collectionType == "movies" ? .portrait : .landscape,
+                        items: items,
+                        view: view
+                    )
+                )
             }
-            sectionItems = loaded
-            views = serverViews
 
-            var candidates = resume + upNext
-            for view in serverViews {
-                if let items = loaded[view.id] {
-                    candidates.append(contentsOf: items.prefix(2))
-                }
-            }
-            var unique: [JFItem] = []
-            var seenIDs = Set<String>()
-            var seenURLs = Set<String>()
-            for item in candidates {
-                guard seenIDs.insert(item.id).inserted,
-                      let url = heroImageURL(item),
-                      seenURLs.insert(url.absoluteString).inserted
-                else { continue }
-                unique.append(item)
-                if unique.count >= 8 { break }
-            }
-            heroItems = unique
-            heroSelection = 0
-            if selectedViewID != nil && !serverViews.contains(where: { $0.id == selectedViewID }) {
-                selectedViewID = nil
-            }
+            model.hero = resume.first ?? upNext.first ?? sections.first?.items.first
+            model.resume = resume
+            model.upNext = upNext
+            model.sections = sections
         } catch {
-            message = "\(error)"
+            model.error = "\(error)"
+        }
+    }
+
+    fileprivate static func typeLabel(_ type: String?) -> String? {
+        switch type {
+        case "movies": return "电影"
+        case "tvshows": return "剧集"
+        case "music": return "音乐"
+        case "photos": return "照片"
+        case "livetv": return "直播"
+        default: return nil
         }
     }
 
@@ -543,53 +140,81 @@ struct LibraryView: View {
 struct CollectionView: View {
     let view: JFLibraryView
     let client: JFClient
-    let onSelect: (JFItem) -> Void
 
     @State private var items: [JFItem] = []
     @State private var loading = true
     @State private var message: String?
+    @State private var detail: JFItem?
+
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
 
     var body: some View {
-        ZStack {
-            K.background.ignoresSafeArea()
-            if loading {
-                ProgressView().tint(K.accent)
-            } else if let message {
-                VStack(spacing: 12) {
-                    Text(message).font(.footnote).foregroundStyle(K.textMuted)
-                    Button("重试") { Task { await load() } }.buttonStyle(.borderedProminent)
-                }
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 14)], spacing: 20) {
-                        ForEach(items) { item in
-                            Button { onSelect(item) } label: {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    Artwork(url: posterURL(item))
-                                        .aspectRatio(2 / 3, contentMode: .fill)
-                                        .frame(minHeight: 174)
-                                        .clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous))
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: K.radiusSmall, style: .continuous)
-                                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
-                                        }
-                                    Text(item.name)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(K.text)
-                                        .lineLimit(1)
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack {
+                K.background.ignoresSafeArea()
+
+                if loading && items.isEmpty {
+                    ProgressView().tint(K.textMuted)
+                } else if items.isEmpty {
+                    MessageCard(
+                        systemImage: "rectangle.on.rectangle.slash",
+                        title: "这里还没有内容",
+                        message: message ?? "服务器未返回任何条目。",
+                        actionTitle: "重试",
+                        action: { Task { await load() } }
+                    )
+                    .padding(.horizontal, K.pagePadding)
+                } else {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                            ForEach(items) { item in
+                                Button {
+                                    detail = item
+                                } label: {
+                                    gridCell(item)
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
+                        .padding(.horizontal, K.pagePadding)
+                        .padding(.vertical, 12)
+                        .frame(width: w, alignment: .leading)
                     }
-                    .padding(K.pagePadding)
+                    .frame(width: w)
                 }
             }
         }
         .navigationTitle(view.name)
+        #if os(iOS)
         .navigationBarTitleDisplayMode(.large)
+        #endif
+        .navigationDestination(item: $detail) { item in
+            DetailView(item: item, client: client)
+        }
         .task { await load() }
+    }
+
+    private func gridCell(_ item: JFItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Artwork(url: posterURL(item))
+                .aspectRatio(2 / 3, contentMode: .fill)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: K.radiusTiny, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: K.radiusTiny, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+                }
+            Text(item.shortTitle)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(K.text)
+                .lineLimit(1)
+            Text(MediaFormat.metaLine(item))
+                .font(.caption2)
+                .foregroundStyle(K.textMuted)
+                .lineLimit(1)
+        }
+        .contentShape(Rectangle())
     }
 
     private func posterURL(_ item: JFItem) -> URL? {
@@ -625,54 +250,65 @@ struct SearchView: View {
     @State private var query = ""
     @State private var results: [JFItem] = []
     @State private var searching = false
+    @State private var message: String?
 
     var body: some View {
         NavigationStack {
             ZStack {
                 K.background.ignoresSafeArea()
+
                 if searching && results.isEmpty {
-                    ProgressView().tint(K.accent)
+                    ProgressView().tint(K.textMuted)
                 } else if results.isEmpty {
-                    VStack(spacing: 12) {
+                    VStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 38, weight: .thin))
+                            .font(.system(size: 28, weight: .regular))
                             .foregroundStyle(K.textFaint)
-                        Text("搜索服务器上的电影与剧集")
+                        Text(message ?? "搜索服务器上的电影与剧集")
                             .font(.footnote)
                             .foregroundStyle(K.textMuted)
+                            .multilineTextAlignment(.center)
                     }
+                    .padding(.horizontal, 32)
                 } else {
                     List(results) { item in
                         Button {
                             onSelect(item)
-                            dismiss()
                         } label: {
                             HStack(spacing: 12) {
                                 Artwork(url: thumbnail(item))
-                                    .frame(width: 42, height: 60)
-                                    .clipShape(RoundedRectangle(cornerRadius: K.radiusTiny, style: .continuous))
+                                    .frame(width: 40, height: 58)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.name)
-                                        .font(.subheadline.weight(.semibold))
+                                    Text(item.shortTitle)
+                                        .font(.subheadline.weight(.medium))
                                         .foregroundStyle(K.text)
-                                    Text(item.subtitleLine ?? item.year ?? item.type)
+                                        .lineLimit(1)
+                                    Text(MediaFormat.metaLine(item))
                                         .font(.caption)
                                         .foregroundStyle(K.textMuted)
+                                        .lineLimit(1)
                                 }
+                                Spacer(minLength: 0)
                             }
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
             }
             .navigationTitle("搜索")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .searchable(text: $query, prompt: "片名、演员或标签")
             .task(id: query) { await search() }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { dismiss() }.foregroundStyle(K.accent)
+                ToolbarItem(placement: .primaryAction) {
+                    Button("关闭") { dismiss() }
                 }
             }
         }
@@ -685,6 +321,7 @@ struct SearchView: View {
 
     private func search() async {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        message = nil
         guard !term.isEmpty else {
             results = []
             return
@@ -697,6 +334,7 @@ struct SearchView: View {
             results = try await client.search(term: term).items
         } catch {
             results = []
+            message = "搜索失败：\(error)"
         }
     }
 }

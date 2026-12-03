@@ -1,25 +1,34 @@
 import SwiftUI
 
-/// Shared cinematic design language. One dark canvas, one warm accent,
-/// one radii scale, and real materials for every floating surface.
+/// One design language for the whole app: a near-black canvas, one warm accent,
+/// one radii scale, semantic type styles (so Dynamic Type works), and materials
+/// used only for floating chrome — never for content.
 enum K {
-    static let background = Color(hex: "07080C")
-    static let backgroundSoft = Color(hex: "12141C")
-    static let surface = Color(hex: "1C1F2A")
-    static let surfaceRaised = Color(hex: "282C3A")
-    static let accent = Color(hex: "E9B65C")
-    static let accentSoft = Color(hex: "F5D79A")
+    static let background = Color(hex: "08090D")
+    static let backgroundSoft = Color(hex: "101218")
+    static let surface = Color(hex: "171A22")
+    static let surfaceRaised = Color(hex: "232733")
+    static let accent = Color(hex: "E7B45E")
+    static let accentSoft = Color(hex: "F6DCA8")
     static let text = Color.white
     static let textMuted = Color.white.opacity(0.66)
-    static let textFaint = Color.white.opacity(0.40)
-    static let hairline = Color.white.opacity(0.12)
+    static let textFaint = Color.white.opacity(0.38)
+    static let hairline = Color.white.opacity(0.10)
 
-    /// 4 / 8 / 12 / 20 / 32 — every corner in the app comes from this scale.
+    /// 8 / 12 / 16 / 24 — every corner in the app comes from this scale.
     static let radiusTiny: CGFloat = 8
     static let radiusSmall: CGFloat = 12
-    static let radiusCard: CGFloat = 20
-    static let radiusPanel: CGFloat = 28
+    static let radiusCard: CGFloat = 16
+    static let radiusPanel: CGFloat = 24
+
     static let pagePadding: CGFloat = 20
+    static let railSpacing: CGFloat = 12
+
+    /// Text column width for one screen width. Every layout takes its width from
+    /// a single `GeometryReader` so nothing can grow past the viewport.
+    static func contentWidth(_ width: CGFloat) -> CGFloat {
+        max(0, width - pagePadding * 2)
+    }
 }
 
 extension Color {
@@ -34,124 +43,63 @@ extension Color {
     }
 }
 
-// MARK: - Immersive background
+// MARK: - Backdrop
 
-/// Full-bleed artwork layer shared by the home screen and every detail page.
-/// It cross-fades through server artwork instead of pinning one poster, and
-/// carries the same scrim everywhere so text never fights the image.
+/// Full-bleed artwork layer. Always attached with `.background { }` so it can
+/// never influence the size of the content above it — a backdrop that took part
+/// in layout was the root cause of the off-screen content bugs.
 struct CinematicBackdrop: View {
-    let urls: [URL]
-    @Binding var selection: Int
-    var topScrim: CGFloat = 0.48
-    var bottomScrim: CGFloat = 0.98
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let url: URL?
+    var topScrim: CGFloat = 0.55
+    var bottomScrim: CGFloat = 0.97
 
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [K.backgroundSoft, K.background],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                colors: [K.surfaceRaised, K.backgroundSoft, K.background],
+                startPoint: .top,
+                endPoint: .bottom
             )
-            .ignoresSafeArea()
 
-            if urls.isEmpty {
-                placeholder
-            } else {
-                ForEach(Array(urls.enumerated()), id: \.offset) { index, url in
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .scaledToFill()
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .ignoresSafeArea()
-                                .opacity(index == safeSelection ? 1 : 0)
-                        default:
-                            EmptyView()
-                        }
+            if let url {
+                AsyncImage(url: url) { phase in
+                    if case .success(let image) = phase {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 1.1), value: selection)
             }
 
+            // Vertical scrim: keeps the status bar, hero copy and rails legible.
             LinearGradient(
-                colors: [
-                    K.background.opacity(topScrim),
-                    K.background.opacity(0.20),
-                    K.background.opacity(0.46),
-                    K.background.opacity(bottomScrim)
+                stops: [
+                    .init(color: K.background.opacity(topScrim), location: 0),
+                    .init(color: K.background.opacity(0.18), location: 0.26),
+                    .init(color: K.background.opacity(0.42), location: 0.58),
+                    .init(color: K.background.opacity(0.88), location: 0.82),
+                    .init(color: K.background.opacity(bottomScrim), location: 1)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
 
+            // Leading scrim: the hero copy sits on the leading side of every page.
             LinearGradient(
-                colors: [Color.black.opacity(0.40), Color.black.opacity(0.06)],
+                colors: [Color.black.opacity(0.45), Color.black.opacity(0.05), .clear],
                 startPoint: .leading,
                 endPoint: .trailing
             )
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: urls.map(\.absoluteString).joined(separator: "|")) {
-            guard urls.count > 1, !reduceMotion else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(7))
-                guard !Task.isCancelled else { break }
-                withAnimation(.easeInOut(duration: 1.1)) {
-                    selection = (selection + 1) % urls.count
-                }
-            }
-        }
-    }
-
-    private var safeSelection: Int {
-        urls.isEmpty ? 0 : selection % urls.count
-    }
-
-    private var placeholder: some View {
-        ZStack {
-            LinearGradient(
-                colors: [K.surfaceRaised.opacity(0.85), K.backgroundSoft, K.background],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            Image(systemName: "film.stack")
-                .font(.system(size: 56, weight: .thin))
-                .foregroundStyle(K.textFaint)
-        }
-        .ignoresSafeArea()
-    }
-}
-
-/// Small pager indicator drawn over the shared backdrop.
-struct BackdropDots: View {
-    let count: Int
-    let selection: Int
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach(0..<max(0, count), id: \.self) { index in
-                Capsule()
-                    .fill(index == (count == 0 ? 0 : selection % count) ? K.accent : Color.white.opacity(0.28))
-                    .frame(width: index == (count == 0 ? 0 : selection % count) ? 18 : 6, height: 6)
-                    .animation(.easeInOut(duration: 0.25), value: selection)
-            }
-        }
+        .clipped()
         .accessibilityHidden(true)
     }
 }
 
 // MARK: - Materials
 
-/// Real blurred material + hairline edge + soft shadow. Used by every card,
-/// capsule and panel so the app reads as one continuous liquid-glass surface.
+/// Blurred material + hairline. Chrome and small chips only.
 struct GlassSurface: ViewModifier {
     var radius: CGFloat = K.radiusCard
     var edge: CGFloat = 0.14
@@ -164,9 +112,8 @@ struct GlassSurface: ViewModifier {
             )
             .overlay {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(edge), lineWidth: 0.7)
+                    .strokeBorder(Color.white.opacity(edge), lineWidth: 0.6)
             }
-            .shadow(color: Color.black.opacity(0.28), radius: 16, y: 8)
     }
 }
 
@@ -176,8 +123,7 @@ struct GlassCapsule: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(Capsule().fill(.ultraThinMaterial))
-            .overlay { Capsule().strokeBorder(Color.white.opacity(edge), lineWidth: 0.7) }
-            .shadow(color: Color.black.opacity(0.22), radius: 10, y: 5)
+            .overlay { Capsule().strokeBorder(Color.white.opacity(edge), lineWidth: 0.6) }
     }
 }
 
@@ -191,7 +137,9 @@ extension View {
     }
 }
 
-/// White pill CTA — matches the reference player's calm primary action.
+// MARK: - Controls
+
+/// The one primary action in the app: a white capsule, 48pt tall.
 struct PrimaryAction: View {
     let title: String
     var systemImage: String? = "play.fill"
@@ -201,24 +149,75 @@ struct PrimaryAction: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: compact ? 14 : 16, weight: .bold))
+                        .font(.system(size: compact ? 13 : 15, weight: .bold))
                 }
                 Text(title)
-                    .font(compact ? .subheadline.weight(.bold) : .headline.weight(.bold))
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
             }
             .foregroundStyle(K.background)
             .frame(maxWidth: compact ? nil : .infinity)
-            .frame(minHeight: compact ? 44 : 52)
+            .frame(minHeight: 48)
             .padding(.horizontal, compact ? 18 : 22)
             .background(Capsule().fill(Color.white))
-            .shadow(color: Color.white.opacity(0.14), radius: 12, y: 4)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
+        .contentShape(Capsule())
+    }
+}
+
+/// Secondary action: glass capsule, same height as the primary one.
+struct SecondaryAction: View {
+    let title: String
+    var systemImage: String? = nil
+    var compact: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(K.text)
+            .frame(maxWidth: compact ? nil : .infinity)
+            .frame(minHeight: 48)
+            .padding(.horizontal, 18)
+            .glassCapsule()
+        }
+        .buttonStyle(.plain)
+        .contentShape(Capsule())
+    }
+}
+
+/// Circular glass icon button with a 44pt target.
+struct IconButton: View {
+    let system: String
+    var size: CGFloat = 17
+    var label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(K.text)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 
@@ -231,28 +230,27 @@ struct SectionHeading: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(K.text)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(K.textMuted)
-                }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(K.text)
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(K.textMuted)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
             if let actionTitle, let action {
                 Button(action: action) {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 2) {
                         Text(actionTitle)
                         Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.bold))
+                            .font(.system(size: 9, weight: .bold))
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(K.accent)
                     .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -268,7 +266,7 @@ struct ProgressLine: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.22))
+                Capsule().fill(Color.white.opacity(0.24))
                 Capsule().fill(color)
                     .frame(width: max(0, min(1, fraction)) * geo.size.width)
             }
@@ -278,28 +276,7 @@ struct ProgressLine: View {
     }
 }
 
-/// Circular icon button with a consistent 44pt hit target and glass material.
-struct IconButton: View {
-    let system: String
-    var size: CGFloat = 18
-    var label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(K.text)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay { Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7) }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-}
-
-/// Reusable artwork loader with one placeholder treatment everywhere.
+/// Artwork loader with exactly one placeholder treatment.
 struct Artwork: View {
     let url: URL?
     var contentMode: ContentMode = .fill
@@ -333,7 +310,7 @@ struct Artwork: View {
                 endPoint: .bottomTrailing
             )
             Image(systemName: "film")
-                .font(.system(size: 26, weight: .thin))
+                .font(.system(size: 22, weight: .regular))
                 .foregroundStyle(K.textFaint)
         }
     }

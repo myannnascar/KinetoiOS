@@ -6,6 +6,7 @@ DerivedData/
 *.xcuserdatad/
 xcuserdata/
 .DS_Store
+._*
 
 # SwiftPM
 .build/
@@ -15,6 +16,7 @@ AGENTS.md
 APPLE_DESIGN_STANDARD.md
 PROJECT_STATE.md
 **/SPEC.md
+M2-1-SIDEBLOAD-GUIDE.md
 .codebuddy/
 .workbuddy/
 .vscode/
