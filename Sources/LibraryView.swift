@@ -63,6 +63,9 @@ struct LibraryView: View {
             }
         }
         .task { await bootstrap() }
+        #if os(iOS)
+        .enableEdgeBackGesture()
+        #endif
     }
 
     // MARK: - Artwork
@@ -279,6 +282,9 @@ struct CollectionView: View {
             DetailView(item: item, client: client)
         }
         .task { await load() }
+        #if os(iOS)
+        .enableEdgeBackGesture()
+        #endif
     }
 
     private func gridCell(_ item: JFItem) -> some View {

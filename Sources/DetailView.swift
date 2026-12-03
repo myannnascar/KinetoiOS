@@ -55,6 +55,9 @@ struct DetailView: View {
         }
         #endif
         .task { await load() }
+        #if os(iOS)
+        .enableEdgeBackGesture()
+        #endif
     }
 
     // MARK: - Artwork

@@ -41,10 +41,19 @@ struct PlayerView: View {
     @State private var techLine = ""
     @State private var rateApplied = false
     @State private var showDiagnostics = false
+    /// Server statistics from Jellyfin's official endpoints, shown on demand.
+    @State private var showStats = false
+    @State private var itemCounts: JFItemCounts?
+    @State private var systemInfo: JFSystemInfo?
+    @State private var statsLoading = false
 
     @State private var subtitleOptions: [SubtitleOption] = []
     @State private var selectedSubtitleKey = "off"
     @State private var audioOptions: [MPVMediaTrack] = []
+    /// Choices remembered per season; only episodes of the same season reuse
+    /// them (HIG: adapt without surprising people across contexts).
+    @State private var seasonPreferences = SeasonTrackMemory.load()
+    @State private var appliedSeasonKey: String?
 
     @State private var hud: PlayerHUD?
     @State private var hudTask: Task<Void, Never>?
@@ -123,9 +132,14 @@ struct PlayerView: View {
         #endif
         .task { await begin() }
         .onChange(of: controller.ready) { _, ready in
-            guard ready, !rateApplied else { return }
-            rateApplied = true
-            controller.setRate(savedRate)
+            guard ready else { return }
+            if !rateApplied {
+                rateApplied = true
+                controller.setRate(savedRate)
+            }
+            // Tracks are populated by now; apply this season's remembered
+            // subtitle/audio once (no-op on first episode of a season).
+            applyStoredPreferenceIfNeeded()
         }
         .onChange(of: controller.finished) { _, done in
             if done { scheduleNextEpisode() }
@@ -240,10 +254,14 @@ struct PlayerView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, 16)
                     .padding(.bottom, 6)
+                    // HIG motion.md: brief, precise feedback tied to the tap.
+                    // Scale out from the chip that opened it instead of sliding
+                    // the whole block up from the bottom edge.
                     .transition(
                         reduceMotion
                             ? AnyTransition.identity
-                            : AnyTransition.opacity.combined(with: .move(edge: .bottom))
+                            : AnyTransition.scale(scale: 0.82, anchor: panelAnchor)
+                                .combined(with: .opacity)
                     )
             }
             bottomBar
@@ -621,6 +639,7 @@ struct PlayerView: View {
                             selected: track.isSelected
                         ) {
                             controller.player.selectTrack(track.id)
+                            rememberAudio(Self.audioSignature(track))
                             closePanel()
                         }
                         PanelDivider()
@@ -656,6 +675,32 @@ struct PlayerView: View {
 
                 PanelDivider()
 
+                Button { showStats.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chart.bar")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(K.accent)
+                        Text("统计信息")
+                            .font(.subheadline)
+                            .foregroundStyle(.white)
+                        Spacer(minLength: 0)
+                        Image(systemName: showStats ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    .frame(minHeight: 38)
+                    .padding(.horizontal, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if showStats {
+                    statsView
+                        .task { await loadStatsIfNeeded() }
+                }
+
+                PanelDivider()
+
                 Text("Kineto \(JFClient.clientVersion)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.45))
@@ -663,6 +708,59 @@ struct PlayerView: View {
                     .padding(.vertical, 8)
             }
         }
+    }
+
+    /// Statistics from the server, laid out as labelled rows in one group —
+    /// matches the capsule's existing list style (HIG layout.md: group related
+    /// items, align for scanning, use semantic text styles).
+    @ViewBuilder
+    private var statsView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if statsLoading && itemCounts == nil && systemInfo == nil {
+                HStack(spacing: 8) {
+                    ProgressView().tint(.white)
+                    Text("读取服务器统计…").font(.caption).foregroundStyle(.white.opacity(0.7))
+                }
+                .frame(minHeight: 38).padding(.horizontal, 14)
+            } else if let counts = itemCounts {
+                statRow("电影", "\(counts.movieCount ?? 0)")
+                statRow("剧集", "\(counts.seriesCount ?? 0)")
+                statRow("集数", "\(counts.episodeCount ?? 0)")
+                statRow("音乐", "\(counts.songCount ?? 0)")
+                statRow("条目总数", "\(counts.itemCount ?? 0)")
+            } else {
+                Text("服务器未返回统计信息")
+                    .font(.caption).foregroundStyle(.white.opacity(0.6))
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+            }
+            if let info = systemInfo {
+                PanelDivider()
+                statRow("服务器", info.serverName ?? "—")
+                statRow("版本", info.version ?? "—")
+                statRow("系统", info.operatingSystem ?? "—")
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func statRow(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(label).font(.caption).foregroundStyle(.white.opacity(0.65))
+            Spacer(minLength: 0)
+            Text(value).font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white).lineLimit(1)
+        }
+        .frame(minHeight: 30).padding(.horizontal, 14)
+    }
+
+    private func loadStatsIfNeeded() async {
+        guard itemCounts == nil && systemInfo == nil else { return }
+        statsLoading = true
+        async let counts: JFItemCounts? = try? client.itemCounts()
+        async let info: JFSystemInfo? = try? client.systemInfo()
+        itemCounts = await counts
+        systemInfo = await info
+        statsLoading = false
     }
 
     private var subtitleSizeControl: some View {
@@ -697,11 +795,14 @@ struct PlayerView: View {
                 // Deliberately empty — see onPressingChanged.
             } onPressingChanged: { pressing in
                 if pressing {
+                    // A brightness/volume drag is recognised simultaneously;
+                    // don't start a boost timer if a drag is already underway.
+                    guard dragKind == nil else { return }
                     boostPressTask?.cancel()
                     boostPressTask = Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(400))
-                        guard !Task.isCancelled else { return }
-                        beginBoost()
+                        guard !Task.isCancelled, self.dragKind == nil else { return }
+                        self.beginBoost()
                     }
                 } else {
                     boostPressTask?.cancel()
@@ -751,6 +852,11 @@ struct PlayerView: View {
                     dragKind = leftSide ? .brightness : .volume
                     dragStart = leftSide ? Double(Brightness.value) * 100 : controller.volume
                     hideTask?.cancel()
+                    // A vertical drag wins over hold-to-boost: cancel any
+                    // pending timer so adjusting brightness/volume never
+                    // accidentally enters 3× (HIG gestures.md: distinct).
+                    boostPressTask?.cancel()
+                    boostPressTask = nil
                 }
                 let delta = -Double(dy) / Double(max(1, size.height)) * 100
                 let next = min(100, max(0, dragStart + delta))
@@ -911,6 +1017,19 @@ struct PlayerView: View {
         panel = kind
     }
 
+    /// The capsule scales out from the chip that opened it. The four chips sit
+    /// along the trailing edge (字幕 → 设置, left to right); map each panel to
+    /// its chip's horizontal position so the origin matches the tap.
+    private var panelAnchor: UnitPoint {
+        guard let panel else { return .bottomTrailing }
+        switch panel {
+        case .subtitles: return UnitPoint(x: 0.34, y: 1)
+        case .audio: return UnitPoint(x: 0.55, y: 1)
+        case .speed: return UnitPoint(x: 0.78, y: 1)
+        case .settings: return .bottomTrailing
+        }
+    }
+
     private func closePanel() {
         panel = nil
         scheduleHide()
@@ -926,6 +1045,7 @@ struct PlayerView: View {
             if let stream = option.stream { controller.loadExternalSubtitle(stream) }
         }
         selectedSubtitleKey = option.id
+        rememberSubtitle(option.id)
         closePanel()
     }
 
@@ -943,6 +1063,79 @@ struct PlayerView: View {
 
     private func timeLabel(_ seconds: Double) -> String {
         MediaFormat.clock(seconds)
+    }
+
+    // MARK: - Per-season track memory
+
+    /// Jellyfin SeasonId identifies one season across all its episodes. Series
+    /// and movies have no season, so they never reuse another title's choice.
+    private var seasonKey: String? {
+        guard current.isEpisode else { return nil }
+        return current.seasonId
+    }
+
+    private var storedPreference: SeasonTrackPreference? {
+        guard let key = seasonKey else { return nil }
+        return seasonPreferences[key]
+    }
+
+    /// Apply remembered subtitle/audio choices once, after the stream's tracks
+    /// are available. Called from the `ready` observer.
+    private func applyStoredPreferenceIfNeeded() {
+        guard let key = seasonKey, appliedSeasonKey != key,
+              let pref = seasonPreferences[key]
+        else { return }
+        appliedSeasonKey = key
+
+        if let subtitleKey = pref.subtitleKey {
+            applySubtitleKey(subtitleKey)
+        }
+        if let audioKey = pref.audioKey,
+           let track = controller.audioTracks.first(where: { Self.audioSignature($0) == audioKey }) {
+            controller.player.selectTrack(track.id)
+        }
+    }
+
+    private func applySubtitleKey(_ key: String) {
+        if key == "off" {
+            controller.disableSubtitle()
+            selectedSubtitleKey = "off"
+            return
+        }
+        if key.hasPrefix("e:") {
+            let signature = String(key.dropFirst(2))
+            if let track = controller.subtitleTracks.first(where: { Self.subtitleSignature($0) == signature }) {
+                controller.selectSubtitle(track)
+                selectedSubtitleKey = key
+            }
+            return
+        }
+        if key.hasPrefix("x:"), let index = Int(key.dropFirst(2)),
+           let stream = controller.externalSubtitles.first(where: { $0.index == index }) {
+            controller.loadExternalSubtitle(stream)
+            selectedSubtitleKey = key
+        }
+    }
+
+    /// Stable across episodes: mpv track IDs are per-file, so use content.
+    private static func subtitleSignature(_ track: MPVMediaTrack) -> String {
+        "\(track.language ?? "")|\(track.title ?? "")"
+    }
+
+    private static func audioSignature(_ track: MPVMediaTrack) -> String {
+        "\(track.language ?? "")|\(track.codec ?? "")|\(track.title ?? "")"
+    }
+
+    private func rememberSubtitle(_ key: String) {
+        guard let seasonKey else { return }
+        seasonPreferences[seasonKey, default: SeasonTrackPreference()].subtitleKey = key
+        SeasonTrackMemory.save(seasonPreferences)
+    }
+
+    private func rememberAudio(_ key: String) {
+        guard let seasonKey else { return }
+        seasonPreferences[seasonKey, default: SeasonTrackPreference()].audioKey = key
+        SeasonTrackMemory.save(seasonPreferences)
     }
 
     // MARK: - Subtitle naming
@@ -1051,6 +1244,9 @@ struct PlayerView: View {
         techLine = ""
         panel = nil
         current = target
+        // Each episode is a fresh mpv file with fresh track IDs; re-apply the
+        // season's remembered choice when its tracks become ready.
+        appliedSeasonKey = nil
 
         do {
             // Already in flight since the tap (or since the previous episode
