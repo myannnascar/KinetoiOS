@@ -245,7 +245,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
                 let elapsedMs = Date().timeIntervalSince(started) * 1000
                 self.finish(token: token, generation: generation)
                 if let error {
-                    stats?.recordVTError(
+                    self.stats?.recordVTError(
                         code: (error as NSError).code,
                         description: error.localizedDescription
                     )
