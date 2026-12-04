@@ -22,6 +22,8 @@
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>26.0</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>保存 A/M/B 插帧对比图到照片，便于独立检查插帧结果。</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiredDeviceCapabilities</key>
