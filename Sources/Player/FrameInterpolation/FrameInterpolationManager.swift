@@ -79,8 +79,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
         guard width > 0, height > 0, width <= 1920, height <= 1080 else { return false }
         // Preserve Dolby Vision RPU metadata: never route those frames through
         // VideoToolbox interpolation, which would invalidate the side data.
-        if let rpu = CVBufferCopyAttachment(pixelBuffer, "DolbyVisionRPUData" as CFString, nil) {
-            rpu.release()
+        if CVBufferCopyAttachment(pixelBuffer, "DolbyVisionRPUData" as CFString, nil) != nil {
             return false
         }
         return isSupported(width: width, height: height)
@@ -203,26 +202,21 @@ final class FrameInterpolationManager: @unchecked Sendable {
                 return
             }
 
-            let processorBox = Box(processor)
-            let parametersBox = Box(parameters)
             let destinationBox = Box(destinationBuffer)
             let replyBox = Box(reply)
             let queue = replyQueue
-            // Official iOS 27 signature returns a non-throwing AsyncSequence;
-            // the work happens only while the sequence is iterated. Errors are
-            // delivered through that sequence, not via a throwing call.
-            Task.detached {
-                let sequence = processorBox.value.process(parameters: parametersBox.value)
-                do {
-                    for try await _ in sequence {}
-                    self.finish(generation: generation)
-                    queue.async { replyBox.value(.success(destinationBox.value)) }
-                } catch {
-                    self.finish(generation: generation)
+            // Official overload: process(parameters:completionHandler:). The
+            // handler is called off the caller's thread after the work ends,
+            // so mpv's video output thread is never blocked.
+            processor.process(parameters: parameters) { _, error in
+                self.finish(generation: generation)
+                if let error {
                     let failure = Failure.processFailed(
                         error.localizedDescription, (error as NSError).code
                     )
                     queue.async { replyBox.value(.failure(failure)) }
+                } else {
+                    queue.async { replyBox.value(.success(destinationBox.value)) }
                 }
             }
         }
