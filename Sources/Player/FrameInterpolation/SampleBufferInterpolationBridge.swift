@@ -67,6 +67,12 @@ import UIKit
 
     private let stateLock = NSLock()
     private var enabled = false
+    /// While true the hook stays installed but forwards every sample directly
+    /// to the original IMP. Avoiding object_setClass during live playback is
+    /// essential: swapping an Objective-C isa while mpv's VO thread is inside
+    /// enqueueSampleBuffer: is undefined behaviour and caused the intermittent
+    /// crash observed when switching the feature off.
+    private var bypass = true
     private var hookedRenderer: WeakRenderer?
     private var hookedClass: AnyClass?
     private var originalIMP: IMP?
@@ -100,10 +106,19 @@ import UIKit
             installHook()
             stateLock.lock()
             enabled = true
+            bypass = false
             stateLock.unlock()
             stats.setEnabled(true)
         } else {
-            // Release held frames through the still-installed original IMP.
+            // Bypass synchronously first: from this instant every intercepted
+            // frame goes straight to the original IMP on mpv's own thread.
+            // The hook is NOT uninstalled here; mutating the renderer's class
+            // while a video-output call is in flight is a use-after-dispatch
+            // race and was the source of the intermittent toggle-off crash.
+            stateLock.lock()
+            bypass = true
+            enabled = false
+            stateLock.unlock()
             queue.sync { [weak self] in
                 guard let self else { return }
                 if let source = self.currentSource {
@@ -112,11 +127,7 @@ import UIKit
                 for frame in self.waiting { self.emit(frame) }
                 self.resetFrameState(dropOnly: false)
             }
-            stateLock.lock()
-            enabled = false
-            stateLock.unlock()
             stats.setEnabled(false)
-            removeHook()
         }
     }
 
@@ -240,7 +251,10 @@ import UIKit
         // mpv's video output thread. Eligibility uses cached capability and
         // cheap attachment lookup only; ineligible frames never enter a queue.
         let sample = buffer as! CMSampleBuffer
-        guard isEnabled,
+        stateLock.lock()
+        let passthrough = bypass || !enabled
+        stateLock.unlock()
+        guard !passthrough,
               let pixelBuffer = CMSampleBufferGetImageBuffer(sample),
               FrameInterpolationManager.isEligible(pixelBuffer: pixelBuffer)
         else {
@@ -518,7 +532,29 @@ import UIKit
         pts: CMTime
     ) -> CMSampleBuffer? {
         let original = template as! CMSampleBuffer
-        guard let format = CMSampleBufferGetFormatDescription(original) else { return nil }
+        guard let templateBuffer = CMSampleBufferGetImageBuffer(original) else { return nil }
+
+        // Official CMSampleBufferCreateForImageBuffer contract: the format
+        // description must match the image buffer's pixel format, dimensions,
+        // bytesPerRow and every attachment in
+        // CMVideoFormatDescriptionGetExtensionKeysCommonWithImageBuffers.
+        // A freshly created destination buffer has none of A's colorimetry
+        // attachments, so reusing A's description fails on HEVC 1080p with
+        // kCMSampleBufferError_InvalidMediaFormat (-12743) while 720p happens
+        // to match. Copy the source attachments, then derive the description
+        // from M itself so the two are consistent by construction.
+        if let attachments = CVBufferCopyAttachments(templateBuffer, .shouldPropagate) {
+            CVBufferSetAttachments(pixelBuffer, attachments, .shouldPropagate)
+        }
+        var description: CMVideoFormatDescription?
+        let descriptionStatus = CMVideoFormatDescriptionCreateForImageBuffer(
+            kCFAllocatorDefault, pixelBuffer, &description
+        )
+        guard descriptionStatus == noErr, let description else {
+            stats.recordSampleBufferStatus(descriptionStatus)
+            return nil
+        }
+
         var timing = CMSampleTimingInfo(
             duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid
         )
@@ -529,7 +565,7 @@ import UIKit
             dataReady: true,
             makeDataReadyCallback: nil,
             refcon: nil,
-            formatDescription: format,
+            formatDescription: description,
             sampleTiming: &timing,
             sampleBufferOut: &sample
         )
