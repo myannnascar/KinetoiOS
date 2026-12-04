@@ -36,6 +36,13 @@ struct InterpolationTestResult: Identifiable {
     var imageM: CVPixelBuffer?
     var imageB: CVPixelBuffer?
 
+    // Stage 2.1: PNG 导出结果（来自真实 CVPixelBuffer，含文件名/尺寸/字节数/错误）
+    var pngExports: [PixelBufferImageConverter.ExportResult] = []
+
+    // Stage 2.1: 插值相位与 timescale（审计用）
+    var interpolationPhase: [Float] = [0.5]
+    var ptsTimescale: Int32?
+
     /// 输出 M 必须与输入帧不同：这里只做有效性检查，不代替视觉验证。
     var isOutputDistinctFromInputs: Bool {
         guard let a = imageA, let m = imageM, let b = imageB else { return false }

@@ -3,106 +3,6 @@ import CoreMedia
 import CoreVideo
 import VideoToolbox
 
-@MainActor
-final class InterpolationTestModel: ObservableObject {
-    @Published var selectedProfile: String = "720p"
-    @Published var result = InterpolationTestResult()
-    @Published var videoInfo: String = ""
-    @Published var isRunning = false
-    @Published var statusMessage = "选择分辨率后点击「运行单次插帧」。"
-
-    private let profiles: [String: String] = [
-        "720p": "test_720p_23976",
-        "1080p": "test_1080p_23976"
-    ]
-
-    func run() async {
-        guard !isRunning else { return }
-        isRunning = true
-        defer { isRunning = false }
-
-        result = InterpolationTestResult(state: .running, profile: selectedProfile)
-        statusMessage = "正在读取真实视频帧…"
-
-        guard let resource = profiles[selectedProfile],
-              let url = Bundle.main.url(forResource: resource, withExtension: "mp4") else {
-            fail(code: 100, "测试视频 \(selectedProfile) 不在 App Bundle 中")
-            return
-        }
-
-        do {
-            let info = try VideoFrameExtractor.probe(url: url)
-            videoInfo = "\(Int(info.size.width))x\(Int(info.size.height)) · \(String(format: "%.3f", info.nominalFrameRate)) fps"
-        } catch {
-            fail(code: (error as NSError).code, "读取视频信息失败: \(error.localizedDescription)")
-            return
-        }
-
-        // 先取配置以得知官方支持的像素格式，再按该格式解码真实帧（避免不必要转换）
-        guard #available(iOS 26.0, *),
-              let config = VTLowLatencyFrameInterpolationConfiguration(frameWidth: selectedWidth, frameHeight: selectedHeight, numberOfInterpolatedFrames: 1),
-              let pixelFormat = PixelBufferFactory.formatType(from: config.supportedPixelFormats) else {
-            fail(code: 101, "无法获取低延迟插帧支持的像素格式")
-            return
-        }
-
-        let frames: [DecodedFrame]
-        do {
-            frames = try VideoFrameExtractor.readFrames(url: url, pixelFormat: pixelFormat, count: 8)
-        } catch {
-            fail(code: (error as NSError).code, "解码真实帧失败: \(error.localizedDescription)")
-            return
-        }
-
-        let a = frames[3], b = frames[4]
-        statusMessage = "正在调用 VTFrameProcessor（相位 0.5）…"
-        do {
-            let output = try await VTInterpolationService.interpolate(
-                previous: a, source: b,
-                width: selectedWidth, height: selectedHeight
-            )
-            result.state = .success
-            result.frameAPTS = a.pts
-            result.frameBPTS = b.pts
-            result.outputPTS = output.pts
-            result.inputPixelFormat = pixelFormat
-            result.inputSize = CGSize(width: selectedWidth, height: selectedHeight)
-            result.outputPixelFormat = output.pixelFormat
-            result.configurationDuration = output.configurationDuration
-            result.sessionStartDuration = output.sessionStartDuration
-            result.processDuration = output.processDuration
-            result.imageA = a.buffer
-            result.imageM = output.buffer
-            result.imageB = b.buffer
-            result.errorDetail = nil
-            result.errorCode = nil
-            statusMessage = result.isOutputDistinctFromInputs
-                ? "插帧完成：M 与 A/B 像素内容不同（生成帧）。"
-                : "插帧 API 返回成功，但 M 与 A 或 B 完全相同，需人工复核。"
-        } catch {
-            fail(code: (error as NSError).code, error.localizedDescription)
-        }
-    }
-
-    private var selectedWidth: Int { selectedProfile == "720p" ? 1280 : 1920 }
-    private var selectedHeight: Int { selectedProfile == "720p" ? 720 : 1080 }
-
-    private func fail(code: Int, _ message: String) {
-        result.state = .failed
-        result.errorCode = code
-        result.errorDetail = message
-        statusMessage = "失败：\(message)"
-    }
-
-    func saveImages() {
-        guard result.state == .success else { return }
-        if let a = result.imageA { PixelBufferImageConverter.saveToPhotos(a, name: "A") }
-        if let m = result.imageM { PixelBufferImageConverter.saveToPhotos(m, name: "M") }
-        if let b = result.imageB { PixelBufferImageConverter.saveToPhotos(b, name: "B") }
-        statusMessage = "A/M/B 已请求保存到照片（需授权）。"
-    }
-}
-
 struct InterpolationTestView: View {
     @StateObject private var model = InterpolationTestModel()
 
@@ -112,6 +12,14 @@ struct InterpolationTestView: View {
                 Picker("分辨率", selection: $model.selectedProfile) {
                     Text("720p").tag("720p")
                     Text("1080p").tag("1080p")
+                }
+                .pickerStyle(.segmented)
+
+                Picker("场景", selection: $model.selectedScene) {
+                    Text("原始").tag("test")
+                    Text("匀速").tag("uniform")
+                    Text("多速").tag("multi")
+                    Text("遮挡").tag("occlusion")
                 }
                 .pickerStyle(.segmented)
 
@@ -139,8 +47,8 @@ struct InterpolationTestView: View {
                 if model.result.state == .success {
                     A_M_BView(result: model.result)
                     metricsView
-                    Button("保存 A/M/B 到照片") { model.saveImages() }
-                        .buttonStyle(.bordered)
+                    pngExportView
+                    qualityNoteView
                 }
 
                 if let detail = model.result.errorDetail {
@@ -166,30 +74,66 @@ struct InterpolationTestView: View {
             Text("实测数据").font(.headline)
             metric("输入格式", fourCC(r.inputPixelFormat))
             metric("输出格式", fourCC(r.outputPixelFormat))
-            metric("输入 A PTS", formatTime(r.frameAPTS))
-            metric("输出 M PTS", formatTime(r.outputPTS))
-            metric("输入 B PTS", formatTime(r.frameBPTS))
+            metric("输入 A PTS", ptsDetail(r.frameAPTS, ts: r.ptsTimescale))
+            metric("输出 M PTS", ptsDetail(r.outputPTS, ts: r.ptsTimescale))
+            metric("输入 B PTS", ptsDetail(r.frameBPTS, ts: r.ptsTimescale))
+            metric("插值相位", r.interpolationPhase.map { String($0) }.joined(separator: ", "))
+            metric("PTS 时基", r.ptsTimescale.map(String.init) ?? "-")
             metric("配置创建耗时", formatMS(r.configurationDuration))
             metric("session 启动耗时", formatMS(r.sessionStartDuration))
             metric("处理耗时", formatMS(r.processDuration))
-            metric("M 与 A/B 不同", r.isOutputDistinctFromInputs ? "是" : "否（需复核）")
+            metric("M 与 A/B 字节不同", r.isOutputDistinctFromInputs ? "是（非复制，不代表质量）" : "否/需复核")
         }
         .font(.caption)
+    }
+
+    private var pngExportView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("PNG 导出结果（Documents 目录，可独立检查）").font(.headline)
+            if model.result.pngExports.isEmpty {
+                Text("尚未导出").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(model.result.pngExports) { exp in
+                    HStack(alignment: .top) {
+                        Image(systemName: exp.errorDetail == nil ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .foregroundStyle(exp.errorDetail == nil ? .green : .red)
+                        Text(exp.summary).font(.caption2)
+                    }
+                }
+                Text("目录: \(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path)")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var qualityNoteView: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("质量判定说明").font(.headline)
+            Text("「字节不同」只证明 M 不是 A/B 的复制，不能证明 M 是正确中间帧。请导出 PNG 后逐帧比对：M 中物体应位于 A/B 之间，无重影/变形/边缘伪影/背景异常变化。真实影视画面尚未验证。")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(Color.orange.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private func metric(_ label: String, _ value: String) -> some View {
         HStack { Text(label).foregroundStyle(.secondary); Spacer(); Text(value) }
     }
 
+    private func ptsDetail(_ time: CMTime?, ts: Int32?) -> String {
+        guard let time else { return "-" }
+        let base = String(format: "%.6f s", CMTimeGetSeconds(time))
+        if let ts, ts > 0 {
+            return "\(base) (\(time.value)/\(time.timescale))"
+        }
+        return base
+    }
+
     private func fourCC(_ value: OSType?) -> String {
         guard let value else { return "-" }
         let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> UInt32($0)) }
         return String(bytes: bytes, encoding: .ascii) ?? String(format: "0x%08X", value)
-    }
-
-    private func formatTime(_ time: CMTime?) -> String {
-        guard let time else { return "-" }
-        return String(format: "%.6f s", CMTimeGetSeconds(time))
     }
 
     private func formatMS(_ duration: TimeInterval?) -> String {
