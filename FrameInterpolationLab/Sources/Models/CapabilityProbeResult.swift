@@ -47,5 +47,5 @@ struct CapabilityProbeReport {
     let apiAvailable: Bool
     let isSupported: Bool
     let buildInfo: BuildInfo
-    let results: [ConfigurationProbeResult]
+    let results: [CapabilityProbeResult]
 }

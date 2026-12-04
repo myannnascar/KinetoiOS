@@ -15,7 +15,7 @@ enum CapabilityProbe {
         let available = apiAvailable
         let supported = available && VTLowLatencyFrameInterpolationConfiguration.isSupported
 
-        var results: [ConfigurationProbeResult] = []
+        var results: [CapabilityProbeResult] = []
         for (label, width, height) in [
             ("1280x720 (720p)", 1280, 720),
             ("1920x1080 (1080p)", 1920, 1080)
@@ -45,8 +45,8 @@ enum CapabilityProbe {
         width: Int,
         height: Int,
         supported: Bool
-    ) -> ConfigurationProbeResult {
-        var result = ConfigurationProbeResult(
+    ) -> CapabilityProbeResult {
+        var result = CapabilityProbeResult(
             label: label,
             width: width,
             height: height,
