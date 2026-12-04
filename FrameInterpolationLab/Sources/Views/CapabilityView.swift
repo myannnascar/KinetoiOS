@@ -16,25 +16,21 @@ struct CapabilityView: View {
     @StateObject private var model = CapabilityProbeModel()
 
     var body: some View {
-        NavigationStack {
-            List {
-                toolchainSection
-                deviceSection
-                apiSection
-                configurationSection
-                boundarySection
-            }
-            .navigationTitle("Frame Interpolation Lab")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        model.run()
-                    } label: {
-                        Label("重新检测", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(model.isRunning)
+        List {
+            toolchainSection
+            deviceSection
+            apiSection
+            configurationSection
+            boundarySection
+        }
+        .navigationTitle("能力检测")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { model.run() } label: {
+                    Label("重新检测", systemImage: "arrow.clockwise")
                 }
+                .disabled(model.isRunning)
             }
         }
         .onAppear { model.run() }
