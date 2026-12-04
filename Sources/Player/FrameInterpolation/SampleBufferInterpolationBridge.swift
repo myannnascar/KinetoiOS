@@ -548,7 +548,9 @@ import UIKit
         }
         var description: CMVideoFormatDescription?
         let descriptionStatus = CMVideoFormatDescriptionCreateForImageBuffer(
-            kCFAllocatorDefault, pixelBuffer, &description
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescriptionOut: &description
         )
         guard descriptionStatus == noErr, let description else {
             stats.recordSampleBufferStatus(descriptionStatus)
