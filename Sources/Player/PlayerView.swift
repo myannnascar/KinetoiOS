@@ -373,12 +373,43 @@ struct PlayerView: View {
             transportRow
 
             if showDiagnostics {
-                Text(controller.statusText)
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.45))
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(controller.statusText)
+                        .lineLimit(2)
+
+                    // Counters come from real intake / VideoToolbox completion /
+                    // display-layer submission events. "提交" is a submission
+                    // rate, not the screen's actual refresh rate, and no value
+                    // here is derived from video PTS.
+                    if controller.frameInterpolationEnabled {
+                        if let stats = controller.interpolationStats {
+                            Text(String(
+                                format: "插帧性能 · 输入 %.0f / 插帧 %.0f / 提交 %.0f FPS",
+                                stats.inputFPS, stats.interpolatedFPS, stats.submittedFPS
+                            ))
+                            .lineLimit(1)
+                            Text(String(
+                                format: "耗时 均 %.1f / 峰 %.1f ms · 队列 %d · 丢 %d · 超时 %d · 失败 %d",
+                                stats.averageProcessingMs, stats.maximumProcessingMs,
+                                stats.queueDepth, stats.droppedFrames,
+                                stats.timeouts, stats.failures
+                            ))
+                            .lineLimit(1)
+                            if stats.degraded {
+                                Text("性能不足 · 已临时降级，普通播放优先")
+                                    .foregroundStyle(.orange.opacity(0.85))
+                                    .lineLimit(1)
+                            }
+                        }
+                    } else if controller.frameInterpolationAvailable {
+                        Text("插帧性能 · 未启用")
+                            .lineLimit(1)
+                    }
+                }
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.45))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 2)
             }
         }
         .padding(.horizontal, 16)

@@ -20,6 +20,24 @@ final class FrameInterpolationManager: @unchecked Sendable {
         let pts: CMTime
     }
 
+    /// A produced middle frame plus the real wall-clock cost of the task.
+    struct ResultPayload {
+        let buffer: CVPixelBuffer
+        let durationMilliseconds: Double
+    }
+
+    /// Capability never changes during a process lifetime. Querying it once
+    /// keeps the per-frame path free of VideoToolbox configuration work.
+    private static let capability: (supported: Bool, dimension: Int, pixels: Int) = {
+        guard VTLowLatencyFrameInterpolationConfiguration.isSupported,
+              let dimension = VTLowLatencyFrameInterpolationConfiguration
+                  .maximumDimension(forSpatialScaleFactor: 1),
+              let pixels = VTLowLatencyFrameInterpolationConfiguration
+                  .maximumPixelCount(forSpatialScaleFactor: 1)
+        else { return (false, 0, 0) }
+        return (true, dimension, pixels)
+    }()
+
     enum Failure: LocalizedError {
         case unsupported
         case configurationFailed(width: Int, height: Int)
@@ -30,6 +48,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
         case sessionFailed(String)
         case processFailed(String, Int)
         case staleGeneration
+        case busy
 
         var errorDescription: String? {
             switch self {
@@ -43,6 +62,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
             case let .sessionFailed(message): return "插帧 session 启动失败: \(message)"
             case let .processFailed(message, code): return "插帧处理失败 (\(code)): \(message)"
             case .staleGeneration: return "插帧请求属于已失效的播放周期"
+            case .busy: return "上一个插帧任务尚未结束"
             }
         }
     }
@@ -51,20 +71,12 @@ final class FrameInterpolationManager: @unchecked Sendable {
     /// iOS 27.2 is the deployment target, so the iOS 27 limit queries need no
     /// availability guard and no legacy fallback.
     static func isSupported(width: Int = 1920, height: Int = 1080) -> Bool {
-        guard VTLowLatencyFrameInterpolationConfiguration.isSupported else { return false }
-        guard VTLowLatencyFrameInterpolationConfiguration(
-            frameWidth: width,
-            frameHeight: height,
-            numberOfInterpolatedFrames: 1
-        ) != nil else { return false }
-        guard let maximumDimension = VTLowLatencyFrameInterpolationConfiguration
-            .maximumDimension(forSpatialScaleFactor: 1),
-            let maximumPixelCount = VTLowLatencyFrameInterpolationConfiguration
-            .maximumPixelCount(forSpatialScaleFactor: 1)
-        else { return false }
-        return width <= maximumDimension
-            && height <= maximumDimension
-            && width * height <= maximumPixelCount
+        let capability = Self.capability
+        return capability.supported
+            && width > 0 && height > 0
+            && width <= capability.dimension && height <= capability.dimension
+            && width * height <= capability.pixels
+            && width <= 1920 && height <= 1080
     }
 
     /// Ring-fenced first-version eligibility. Anything outside this set uses
@@ -113,7 +125,8 @@ final class FrameInterpolationManager: @unchecked Sendable {
     private var configuredWidth = 0
     private var configuredHeight = 0
     private var activeGeneration: UInt64 = 0
-    private var inFlightGeneration: UInt64?
+    private var inFlightToken: UInt64?
+    private var nextToken: UInt64 = 0
 
     init(replyQueue: DispatchQueue = .main) {
         self.replyQueue = replyQueue
@@ -124,7 +137,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
     func invalidate(generation: UInt64) {
         stateQueue.sync {
             activeGeneration = generation
-            if inFlightGeneration == nil {
+            if inFlightToken == nil {
                 endSessionLocked()
             }
         }
@@ -136,12 +149,20 @@ final class FrameInterpolationManager: @unchecked Sendable {
         previous: Frame,
         source: Frame,
         generation: UInt64,
-        reply: @escaping @Sendable (Result<CVPixelBuffer, Error>) -> Void
+        reply: @escaping @Sendable (Result<ResultPayload, Error>) -> Void
     ) {
-        let prepared: Result<(VTFrameProcessor, OSType, CMTime, [String: Any]), Error> =
+        let started = Date()
+        let prepared: Result<(VTFrameProcessor, OSType, CMTime, [String: Any], UInt64), Error> =
             stateQueue.sync {
                 guard generation == activeGeneration else {
                     return .failure(Failure.staleGeneration)
+                }
+                // A timed-out or orphaned request may still be executing in
+                // VideoToolbox. Never start a second process on the same
+                // processor session; fail fast and let the bridge pass B
+                // through instead.
+                guard inFlightToken == nil else {
+                    return .failure(Failure.busy)
                 }
                 let width = CVPixelBufferGetWidth(source.pixelBuffer)
                 let height = CVPixelBufferGetHeight(source.pixelBuffer)
@@ -153,7 +174,9 @@ final class FrameInterpolationManager: @unchecked Sendable {
                 guard let processor, let destinationFormat, let configuration else {
                     return .failure(Failure.unsupported)
                 }
-                inFlightGeneration = generation
+                nextToken &+= 1
+                let token = nextToken
+                inFlightToken = token
                 let attributes: [String: Any] = Dictionary(
                     uniqueKeysWithValues: configuration.destinationPixelBufferAttributes
                         .map { ($0.key, $0.value as Any) }
@@ -162,7 +185,8 @@ final class FrameInterpolationManager: @unchecked Sendable {
                     processor,
                     destinationFormat,
                     Self.midpoint(of: previous.pts, and: source.pts),
-                    attributes
+                    attributes,
+                    token
                 ))
             }
 
@@ -170,13 +194,13 @@ final class FrameInterpolationManager: @unchecked Sendable {
         case let .failure(error):
             replyQueue.async { reply(.failure(error)) }
             return
-        case let .success((processor, format, outputPTS, attributes)):
+        case let .success((processor, format, outputPTS, attributes, token)):
             let width = CVPixelBufferGetWidth(source.pixelBuffer)
             let height = CVPixelBufferGetHeight(source.pixelBuffer)
             guard let destinationBuffer = Self.makeDestinationBuffer(
                 width: width, height: height, format: format, attributes: attributes
             ) else {
-                finish(generation: generation)
+                finish(token: token, generation: generation)
                 replyQueue.async { reply(.failure(Failure.destinationBufferFailed)) }
                 return
             }
@@ -187,7 +211,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
             ), let destinationFrame = VTFrameProcessorFrame(
                 buffer: destinationBuffer, presentationTimeStamp: outputPTS
             ) else {
-                finish(generation: generation)
+                finish(token: token, generation: generation)
                 replyQueue.async { reply(.failure(Failure.frameWrapFailed)) }
                 return
             }
@@ -197,7 +221,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
                 interpolationPhase: [0.5],
                 destinationFrames: [destinationFrame]
             ) else {
-                finish(generation: generation)
+                finish(token: token, generation: generation)
                 replyQueue.async { reply(.failure(Failure.parametersFailed)) }
                 return
             }
@@ -209,23 +233,29 @@ final class FrameInterpolationManager: @unchecked Sendable {
             // handler is called off the caller's thread after the work ends,
             // so mpv's video output thread is never blocked.
             processor.process(parameters: parameters) { _, error in
-                self.finish(generation: generation)
+                let elapsedMs = Date().timeIntervalSince(started) * 1000
+                self.finish(token: token, generation: generation)
                 if let error {
                     let failure = Failure.processFailed(
                         error.localizedDescription, (error as NSError).code
                     )
                     queue.async { replyBox.value(.failure(failure)) }
                 } else {
-                    queue.async { replyBox.value(.success(destinationBox.value)) }
+                    let payload = ResultPayload(
+                        buffer: destinationBox.value,
+                        durationMilliseconds: elapsedMs
+                    )
+                    queue.async { replyBox.value(.success(payload)) }
                 }
             }
         }
     }
 
-    private func finish(generation: UInt64) {
+    private func finish(token: UInt64, generation: UInt64) {
         stateQueue.sync {
-            if inFlightGeneration == generation {
-                inFlightGeneration = nil
+            // An orphaned, late task must not clear a newer task's busy flag.
+            if inFlightToken == token {
+                inFlightToken = nil
             }
             if generation != activeGeneration {
                 endSessionLocked()
@@ -264,6 +294,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
 
     private func endSessionLocked() {
         processor?.endSession()
+        inFlightToken = nil
         processor = nil
         configuration = nil
         destinationFormat = nil

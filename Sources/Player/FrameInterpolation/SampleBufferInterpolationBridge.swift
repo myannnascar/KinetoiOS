@@ -6,30 +6,36 @@ import MPVUI
 import ObjectiveC
 import UIKit
 
-/// Bridges the frames MPVUI's native AVFoundation video output hands to
+/// Bridges the frames MPVUI's native AVFoundation output hands to
 /// `AVSampleBufferDisplayLayer` into the formal interpolation pipeline.
 ///
-/// Why this boundary: MPVUI 0.11.0 depends on a *prebuilt* `Libmpv.xcframework`;
-/// the native VO's `draw_frame()` / `flip_page()` C source is not in this
-/// repository and cannot be edited without forking and rebuilding MPVUI. The
-/// last public point where a real decoded, correctly timestamped frame is
-/// observable is `AVQueuedSampleBufferRendering.enqueueSampleBuffer:` on the
-/// video display layer owned by `MPVPlayer`. The bridge hooks that renderer
-/// instance only while the user switch is on; with the switch off no hook is
-/// installed and the original output path is unchanged.
+/// MPVUI 0.11.0 ships a prebuilt Libmpv xcframework, so the native VO C source
+/// cannot be edited here. The hook is installed on the video renderer's
+/// `enqueueSampleBuffer:` only while the switch is on.
 ///
-/// Ordering: A is emitted at once; B is held until M is computed, then M
-/// (integer-tick midpoint PTS) and B are emitted in order. At most one
-/// interpolation is in flight; waiting frames are bounded and flushed without
-/// interpolation on overflow, timeout, generation change or any failure.
+/// Performance contract (revised after on-device stutter report):
+/// - Ineligible or degraded frames are passed through on mpv's own video
+///   thread, with no dispatch hop and no pairing bookkeeping.
+/// - Every pair has a UNIQUE id. A late VideoToolbox completion or watchdog
+///   from an older pair can never emit a frame or rewind the reference chain.
+/// - B is held only for a budget derived from the measured frame interval
+///   (8–35 ms), never a fixed 160 ms. On expiry B is released at once and the
+///   result is discarded. Two timeouts trigger a 3 s graceful degradation in
+///   which every frame passes straight through.
+/// - At most one pair is in flight and at most two frames wait behind it.
+/// - No VideoToolbox work, capability query or session creation happens on
+///   the serial frame-routing queue.
 @objc final class SampleBufferInterpolationBridge: NSObject, @unchecked Sendable {
 
     static let shared = SampleBufferInterpolationBridge()
 
-    private static let maximumBacklog = 3
-    private static let timeoutMilliseconds = 160
+    let stats = FrameInterpolationStats()
 
-    private struct Frame: @unchecked Sendable {
+    private static let maximumWaiting = 2
+    private static let degradationDuration: TimeInterval = 3
+    private static let timeoutsBeforeDegradation = 2
+
+    private struct Frame {
         let sample: AnyObject
         let renderer: AnyObject
         let pixelBuffer: CVPixelBuffer
@@ -42,20 +48,21 @@ import UIKit
         init(_ object: AnyObject) { self.object = object }
     }
 
-    /// CoreMedia values are not Sendable; each box is handed to exactly one
-    /// queue closure and never mutated.
     private final class Box<T>: @unchecked Sendable {
         let value: T
         init(_ value: T) { self.value = value }
     }
 
+    /// Frame routing only. Never contains VideoToolbox work.
     private let queue = DispatchQueue(
         label: "app.kineto.fi.bridge", qos: .userInitiated
     )
-    private let manager = FrameInterpolationManager()
+    /// VideoToolbox requests and their callbacks stay off the routing queue.
+    private let managerQueue = DispatchQueue(
+        label: "app.kineto.fi.manager", qos: .userInitiated
+    )
+    private lazy var manager = FrameInterpolationManager(replyQueue: managerQueue)
 
-    /// Guards `enabled` and the Objective-C hook state shared between main and
-    /// the bridge queue.
     private let stateLock = NSLock()
     private var enabled = false
     private var hookedRenderer: WeakRenderer?
@@ -63,17 +70,21 @@ import UIKit
     private var originalIMP: IMP?
     private let enqueueSelector = NSSelectorFromString("enqueueSampleBuffer:")
 
+    // All below are mutated only on `queue`.
     private var generation: UInt64 = 1
+    private var nextPairID: UInt64 = 1
     private var previous: Frame?
-    private var pendingSource: Frame?
+    private var currentPairID: UInt64?
+    private var currentSource: Frame?
+    private var watchdog: DispatchWorkItem?
     private var waiting: [Frame] = []
-    private var inFlight = false
-    private var pairGeneration: UInt64?
+    private var lastPTS: CMTime?
+    private var frameInterval: TimeInterval = 1.0 / 24.0
+    private var consecutiveTimeouts = 0
+    private var degradedUntil: Date?
 
     // MARK: - Lifecycle (main actor)
 
-    /// Called when the mpv surface becomes ready. Re-installs after a surface
-    /// or renderer replacement, which is the only case where the hook moves.
     @MainActor
     func attachIfNeeded() {
         guard isEnabled else { return }
@@ -88,43 +99,53 @@ import UIKit
             stateLock.lock()
             enabled = true
             stateLock.unlock()
+            stats.setEnabled(true)
         } else {
-            // Drain held frames through the still-installed original IMP before
-            // restoring the class, so no frame is lost on a switch-off.
+            // Release held frames through the still-installed original IMP.
             queue.sync { [weak self] in
                 guard let self else { return }
-                for frame in self.waiting {
-                    self.callOriginal(frame.sample, renderer: frame.renderer)
+                if let source = self.currentSource {
+                    self.emitDirect(source)
                 }
-                if let source = self.pendingSource {
-                    self.callOriginal(source.sample, renderer: source.renderer)
-                }
-                self.waiting.removeAll()
-                self.pendingSource = nil
-                self.previous = nil
-                self.inFlight = false
-                self.pairGeneration = nil
+                for frame in self.waiting { self.emitDirect(frame) }
+                self.resetFrameState(dropOnly: false)
             }
             stateLock.lock()
             enabled = false
             stateLock.unlock()
+            stats.setEnabled(false)
             removeHook()
         }
     }
 
-    /// Bump on seek, stop, source change and player teardown. Stale callbacks
-    /// are dropped and the VideoToolbox session is torn down.
+    /// New source / seek / stop: old frames are dropped, never submitted.
     func invalidate() {
         queue.async { [weak self] in
             guard let self else { return }
             self.generation &+= 1
-            self.waiting.removeAll()
-            self.pendingSource = nil
-            self.previous = nil
-            self.inFlight = false
-            self.pairGeneration = nil
-            self.manager.invalidate(generation: self.generation)
+            self.resetFrameState(dropOnly: true)
+            self.degradedUntil = nil
+            self.consecutiveTimeouts = 0
+            self.stats.setDegraded(false)
+            self.managerQueue.async {
+                self.manager.invalidate(generation: self.generation)
+            }
         }
+    }
+
+    private func resetFrameState(dropOnly: Bool) {
+        if dropOnly {
+            let discarded = waiting.count + (currentSource == nil ? 0 : 1)
+            if discarded > 0 { stats.recordDrop(discarded) }
+        }
+        watchdog?.cancel()
+        watchdog = nil
+        currentPairID = nil
+        currentSource = nil
+        previous = nil
+        waiting.removeAll()
+        lastPTS = nil
+        stats.setQueueDepth(0)
     }
 
     private var isEnabled: Bool {
@@ -133,7 +154,7 @@ import UIKit
         return enabled
     }
 
-    // MARK: - Hook installation
+    // MARK: - Hook
 
     @MainActor
     private func installHook() {
@@ -186,8 +207,6 @@ import UIKit
         }
     }
 
-    /// Finds the video sample layer (not the OSD layer) of the active MPV
-    /// surface. MPVUI inserts it at layer index 0 and the subtitle layer above.
     private static func videoDisplayLayer() -> AVSampleBufferDisplayLayer? {
         let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
@@ -216,147 +235,235 @@ import UIKit
     // MARK: - Interception
 
     private func intercept(object: AnyObject, buffer: AnyObject) {
-        // Runs on mpv's video output thread. Never wait for interpolation here.
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.handle(buffer, renderer: object)
-        }
-    }
-
-    private func callOriginal(_ buffer: AnyObject, renderer: AnyObject) {
-        stateLock.lock()
-        let implementation = originalIMP
-        stateLock.unlock()
-        guard let implementation else { return }
-        typealias Original = @convention(c) (AnyObject, Selector, AnyObject) -> Void
-        unsafeBitCast(implementation, to: Original.self)(
-            renderer, enqueueSelector, buffer
-        )
-    }
-
-    private func handle(_ buffer: AnyObject, renderer: AnyObject) {
+        // mpv's video output thread. Eligibility uses cached capability and
+        // cheap attachment lookup only; ineligible frames never enter a queue.
         let sample = buffer as! CMSampleBuffer
         guard isEnabled,
               let pixelBuffer = CMSampleBufferGetImageBuffer(sample),
               FrameInterpolationManager.isEligible(pixelBuffer: pixelBuffer)
         else {
-            callOriginal(buffer, renderer: renderer)
+            emitDirect(buffer, renderer: object)
             return
         }
+        queue.async { [weak self] in
+            guard let self else { return }
+            // Stamp the generation on the serial queue so a seek racing with
+            // this callback cannot leave a frame tagged with the old timeline.
+            self.handle(
+                Frame(
+                    sample: buffer,
+                    renderer: object,
+                    pixelBuffer: pixelBuffer,
+                    pts: CMSampleBufferGetPresentationTimeStamp(sample),
+                    generation: self.generation
+                )
+            )
+        }
+    }
 
-        let frame = Frame(
-            sample: buffer,
-            renderer: renderer,
-            pixelBuffer: pixelBuffer,
-            pts: CMSampleBufferGetPresentationTimeStamp(sample),
-            generation: generation
+    private func emitDirect(_ buffer: AnyObject, renderer: AnyObject? = nil) {
+        stateLock.lock()
+        let implementation = originalIMP
+        let target = renderer ?? hookedRenderer?.object
+        stateLock.unlock()
+        guard let implementation, let target else { return }
+        typealias Original = @convention(c) (AnyObject, Selector, AnyObject) -> Void
+        unsafeBitCast(implementation, to: Original.self)(
+            target, enqueueSelector, buffer
         )
+        stats.recordSubmission()
+    }
 
-        guard let previous else {
-            // First frame A of a new run: emit unchanged, keep as reference.
-            callOriginal(buffer, renderer: renderer)
+    private func emit(_ frame: Frame) {
+        emitDirect(frame.sample, renderer: frame.renderer)
+    }
+
+    // MARK: - Scheduling
+
+    private func handle(_ frame: Frame) {
+        guard frame.generation == generation else { return }
+        if let until = degradedUntil, Date() >= until {
+            degradedUntil = nil
+            stats.setDegraded(false)
+        }
+
+        if let lastPTS, frame.pts > lastPTS {
+            let delta = CMTimeGetSeconds(frame.pts - lastPTS)
+            if delta > 0.004 && delta < 0.2 { frameInterval = delta }
+        }
+        lastPTS = frame.pts
+        stats.recordInput()
+
+        let degraded = degradedUntil != nil
+        guard let previous, !degraded else {
+            emit(frame)
             self.previous = frame
             return
         }
 
-        // A resolution change invalidates the format description used to
-        // build M; restart the reference chain instead of mixing formats.
-        if CVPixelBufferGetWidth(previous.pixelBuffer) != CVPixelBufferGetWidth(pixelBuffer)
-            || CVPixelBufferGetHeight(previous.pixelBuffer) != CVPixelBufferGetHeight(pixelBuffer)
+        if CVPixelBufferGetWidth(previous.pixelBuffer) != CVPixelBufferGetWidth(frame.pixelBuffer)
+            || CVPixelBufferGetHeight(previous.pixelBuffer) != CVPixelBufferGetHeight(frame.pixelBuffer)
         {
-            callOriginal(buffer, renderer: renderer)
+            // Never await a result if the window is closing. B is released now
+            // and an older, still-running task is orphaned by its unique ID.
+            if currentPairID != nil {
+                stats.recordDrop()
+                orphanPair()
+            }
+            emit(frame)
             self.previous = frame
             return
         }
 
-        guard !inFlight, waiting.isEmpty else {
-            if waiting.count < Self.maximumBacklog {
+        guard currentPairID == nil else {
+            if waiting.count < Self.maximumWaiting {
                 waiting.append(frame)
             } else {
-                flushWithoutInterpolation(tail: frame)
+                // Overflow: restore continuity immediately, in PTS order.
+                let skipped = waiting.count + (currentSource == nil ? 0 : 1)
+                if let source = currentSource { emit(source) }
+                for pending in waiting { emit(pending) }
+                waiting.removeAll()
+                stats.recordDrop(skipped)
+                orphanPair()
+                self.previous = frame
+                emit(frame)
             }
+            updateQueueDepth()
             return
         }
-        startPair(previous: previous, source: frame)
+        startPair(reference: previous, source: frame)
     }
 
-    private func startPair(previous: Frame, source: Frame) {
-        inFlight = true
-        pendingSource = source
-        let generation = source.generation
-        pairGeneration = generation
+    /// Abandons the active pair without emitting its held source. The source
+    /// is either emitted by the caller or discarded on a generation change.
+    private func orphanPair() {
+        watchdog?.cancel()
+        watchdog = nil
+        currentPairID = nil
+        currentSource = nil
+    }
 
-        manager.interpolate(
-            previous: .init(pixelBuffer: previous.pixelBuffer, pts: previous.pts),
-            source: .init(pixelBuffer: source.pixelBuffer, pts: source.pts),
-            generation: generation
-        ) { [weak self] result in
+    private func budgetSeconds() -> TimeInterval {
+        min(max(frameInterval * 0.55, 0.008), 0.035)
+    }
+
+    private func startPair(reference: Frame, source: Frame) {
+        let pairID = nextPairID
+        nextPairID &+= 1
+        currentPairID = pairID
+        currentSource = source
+        updateQueueDepth()
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.expire(pairID: pairID)
+        }
+        watchdog = work
+        queue.asyncAfter(deadline: .now() + budgetSeconds(), execute: work)
+
+        let a = FrameInterpolationManager.Frame(
+            pixelBuffer: reference.pixelBuffer, pts: reference.pts
+        )
+        let b = FrameInterpolationManager.Frame(
+            pixelBuffer: source.pixelBuffer, pts: source.pts
+        )
+        managerQueue.async { [weak self] in
             guard let self else { return }
-            let boxed = Box(result)
-            self.queue.async {
-                self.completePair(source: source, generation: generation, result: boxed.value)
+            self.manager.interpolate(
+                previous: a, source: b, generation: source.generation
+            ) { [weak self] result in
+                guard let self else { return }
+                let boxed = Box(result)
+                self.queue.async {
+                    self.complete(pairID: pairID, generation: source.generation, result: boxed.value)
+                }
             }
         }
-
-        queue.asyncAfter(deadline: .now() + .milliseconds(Self.timeoutMilliseconds)) { [weak self] in
-            guard let self, self.inFlight, self.pairGeneration == generation else { return }
-            self.inFlight = false
-            self.pairGeneration = nil
-            self.pendingSource = nil
-            // Timeout: pass B through untouched; a later frame starts a new pair.
-            self.callOriginal(source.sample, renderer: source.renderer)
-            self.previous = source
-            self.drain()
-        }
     }
 
-    private func completePair(
-        source: Frame,
+    /// Unique pair ID — unlike a playback generation, this distinguishes two
+    /// consecutive pairs inside the same video. Without it a late callback
+    /// from pair N could emit pair N's frame again while pair N+1 is running.
+    private func complete(
+        pairID: UInt64,
         generation: UInt64,
-        result: Result<CVPixelBuffer, Error>
+        result: Result<FrameInterpolationManager.ResultPayload, Error>
     ) {
-        guard inFlight, pairGeneration == generation else { return }
-        inFlight = false
-        pairGeneration = nil
-        pendingSource = nil
+        guard currentPairID == pairID,
+              let source = currentSource,
+              source.generation == generation,
+              generation == self.generation
+        else { return }
 
-        let reference = previous
-        if generation == self.generation,
-           case let .success(interpolated) = result,
-           let reference,
-           let middle = makeInterpolatedSample(
-               from: reference.sample,
-               pixelBuffer: interpolated,
-               pts: FrameInterpolationManager.midpoint(of: reference.pts, and: source.pts)
-           )
-        {
-            callOriginal(middle as AnyObject, renderer: source.renderer)
+        watchdog?.cancel()
+        watchdog = nil
+        currentPairID = nil
+        currentSource = nil
+
+        switch result {
+        case let .success(payload):
+            stats.recordProcessing(milliseconds: payload.durationMilliseconds)
+            consecutiveTimeouts = 0
+            if let reference = previous,
+               let middle = makeInterpolatedSample(
+                   from: reference.sample,
+                   pixelBuffer: payload.buffer,
+                   pts: FrameInterpolationManager.midpoint(
+                       of: reference.pts, and: source.pts
+                   )
+               )
+            {
+                emitDirect(middle as AnyObject, renderer: source.renderer)
+                stats.recordInterpolated()
+            }
+        case let .failure(error):
+            stats.recordFailure()
+            _ = error
         }
-        callOriginal(source.sample, renderer: source.renderer)
-        if generation == self.generation { previous = source }
+        emit(source)
+        previous = source
+        drain()
+    }
+
+    private func expire(pairID: UInt64) {
+        guard currentPairID == pairID, let source = currentSource else { return }
+        currentPairID = nil
+        currentSource = nil
+        watchdog = nil
+
+        stats.recordTimeout()
+        stats.recordDrop()
+        consecutiveTimeouts += 1
+        emit(source)
+        if consecutiveTimeouts >= Self.timeoutsBeforeDegradation {
+            consecutiveTimeouts = 0
+            degradedUntil = Date().addingTimeInterval(Self.degradationDuration)
+            stats.setDegraded(true)
+            for pending in waiting { emit(pending) }
+            waiting.removeAll()
+        }
+        previous = source
         drain()
     }
 
     private func drain() {
-        guard !inFlight, !waiting.isEmpty else { return }
-        let next = waiting.removeFirst()
-        guard let previous else {
-            callOriginal(next.sample, renderer: next.renderer)
-            self.previous = next
+        guard currentPairID == nil, !waiting.isEmpty else {
+            updateQueueDepth()
             return
         }
-        startPair(previous: previous, source: next)
+        let next = waiting.removeFirst()
+        if degradedUntil != nil || previous == nil {
+            emit(next)
+            previous = next
+            drain()
+            return
+        }
+        startPair(reference: previous!, source: next)
+        updateQueueDepth()
     }
 
-    /// Overflow path: preserve presentation order and keep playback running by
-    /// passing every pending frame through untouched.
-    private func flushWithoutInterpolation(tail: Frame) {
-        for frame in waiting {
-            callOriginal(frame.sample, renderer: frame.renderer)
-        }
-        waiting.removeAll()
-        callOriginal(tail.sample, renderer: tail.renderer)
-        previous = tail
+    private func updateQueueDepth() {
+        stats.setQueueDepth(waiting.count + (currentSource == nil ? 0 : 1))
     }
 
     private func makeInterpolatedSample(

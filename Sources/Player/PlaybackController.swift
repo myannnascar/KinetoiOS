@@ -32,6 +32,10 @@ final class PlaybackController: ObservableObject {
     /// Default off; only offered on devices/reporting capability.
     @Published private(set) var frameInterpolationAvailable = false
     @Published private(set) var frameInterpolationEnabled = false
+    /// Snapshot of the one-second sliding windows, refreshed every 500 ms.
+    /// Nil means the user switch is off; the UI says "未启用" instead of
+    /// showing zero counters that could be mistaken for measurement.
+    @Published private(set) var interpolationStats: FrameInterpolationStats.Snapshot?
     private static let frameInterpolationDefaultsKey = "player.frameInterpolation"
 
     /// MPVUI renders no Chinese glyphs itself (official: "MPVUI ships no fonts").
@@ -84,6 +88,7 @@ final class PlaybackController: ObservableObject {
     private var statusTask: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
+    private var interpolationStatsTask: Task<Void, Never>?
     private var currentItemID: String?
     private var currentMediaSourceID: String?
 
@@ -112,6 +117,20 @@ final class PlaybackController: ObservableObject {
         startStatusPump()
         startSubtitlePump()
         startEventPump()
+        startInterpolationStatsPump()
+    }
+
+    /// Samples counters twice a second. Reading a snapshot only takes a short
+    /// NSLock on the stats object; no VideoToolbox or frame path is involved.
+    private func startInterpolationStatsPump() {
+        interpolationStatsTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                self.interpolationStats = self.frameInterpolationEnabled
+                    ? SampleBufferInterpolationBridge.shared.stats.snapshot()
+                    : nil
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
     }
 
     // MARK: - Frame interpolation
