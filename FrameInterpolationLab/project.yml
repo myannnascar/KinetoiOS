@@ -1,0 +1,24 @@
+name: FrameInterpolationLab
+options:
+  bundleIdPrefix: app.kineto
+  deploymentTarget:
+    iOS: 26.0
+  groupSortPosition: top
+
+# Standalone prototype. No MPVUI / KinetoiOS / Jellyfin dependency.
+targets:
+  FrameInterpolationLab:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.kineto.frameinterpolationlab
+        SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: Sources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: 5.0
