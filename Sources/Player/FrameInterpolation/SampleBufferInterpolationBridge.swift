@@ -367,15 +367,18 @@ import UIKit
         let b = FrameInterpolationManager.Frame(
             pixelBuffer: source.pixelBuffer, pts: source.pts
         )
+        let aBox = Box(a)
+        let bBox = Box(b)
+        let frameGeneration = source.generation
         managerQueue.async { [weak self] in
             guard let self else { return }
             self.manager.interpolate(
-                previous: a, source: b, generation: source.generation
+                previous: aBox.value, source: bBox.value, generation: frameGeneration
             ) { [weak self] result in
                 guard let self else { return }
                 let boxed = Box(result)
                 self.queue.async {
-                    self.complete(pairID: pairID, generation: source.generation, result: boxed.value)
+                    self.complete(pairID: pairID, generation: frameGeneration, result: boxed.value)
                 }
             }
         }
