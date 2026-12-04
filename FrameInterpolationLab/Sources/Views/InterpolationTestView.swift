@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreMedia
 import CoreVideo
+import VideoToolbox
 
 @MainActor
 final class InterpolationTestModel: ObservableObject {
