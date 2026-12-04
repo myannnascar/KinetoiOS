@@ -18,6 +18,21 @@ final class FrameInterpolationStats {
         let droppedFrames: Int
         let timeouts: Int
         let failures: Int
+
+        // Lightweight fault-localization fields. The values below are the last
+        // real observation, not estimates, and persist across generations.
+        let inputSize: String
+        let inputFormat: String
+        let frameIntervalMs: Double
+        let destinationInfo: String
+        let lastVTError: String
+        let cmsSampleStatus: Int32
+        let busyCount: Int
+        let wrapFailureCount: Int
+        let staleCount: Int
+        let cmsFailureCount: Int
+        let processFailureCount: Int
+        let lateCompletionCount: Int
     }
 
     /// Ten 100 ms buckets give a true one-second window with O(1) recording.
@@ -42,16 +57,27 @@ final class FrameInterpolationStats {
     private var isEnabled = false
     private var isDegraded = false
 
-    private func slotNow() -> Int {
-        Int(Date().timeIntervalSince1970 * Double(Self.bucketCount))
+    // Diagnostic observations
+    private var inputSize = "—"
+    private var inputFormat = "—"
+    private var frameIntervalMs: Double = 0
+    private var destinationInfo = "—"
+    private var lastVTError = "—"
+    private var cmsSampleStatus: Int32 = 0
+    private var busyCount = 0
+    private var wrapFailureCount = 0
+    private var staleCount = 0
+    private var cmsFailureCount = 0
+    private var processFailureCount = 0
+    private var lateCompletionCount = 0
+
+    static func fourCC(_ value: OSType) -> String {
+        let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> UInt32($0)) }
+        return String(bytes: bytes, encoding: .ascii) ?? String(format: "0x%08X", value)
     }
 
-    private func bucket(for slot: Int) -> Bucket {
-        let index = ((slot % Self.bucketCount) + Self.bucketCount) % Self.bucketCount
-        if buckets[index].slot != slot {
-            buckets[index] = Bucket(slot: slot)
-        }
-        return buckets[index]
+    private func slotNow() -> Int {
+        Int(Date().timeIntervalSince1970 * Double(Self.bucketCount))
     }
 
     private func record(_ update: (inout Bucket) -> Void) {
@@ -69,6 +95,36 @@ final class FrameInterpolationStats {
     func recordInput() {
         lock.lock()
         record { $0.input += 1 }
+        lock.unlock()
+    }
+
+    func recordInputFormat(width: Int, height: Int, format: OSType, intervalMs: Double) {
+        lock.lock()
+        inputSize = "\(width)×\(height)"
+        inputFormat = Self.fourCC(format)
+        if intervalMs.isFinite, intervalMs > 0 { frameIntervalMs = intervalMs }
+        lock.unlock()
+    }
+
+    func recordDestination(count: Int, valid: Bool, format: OSType, width: Int, height: Int) {
+        lock.lock()
+        destinationInfo = String(
+            format: "%d buf · %@ · %d×%d · %@",
+            count, Self.fourCC(format), width, height, valid ? "有效" : "无效"
+        )
+        lock.unlock()
+    }
+
+    func recordVTError(code: Int, description: String) {
+        lock.lock()
+        lastVTError = "VT err=\(code) \(String(description.prefix(48)))"
+        lock.unlock()
+    }
+
+    func recordSampleBufferStatus(_ status: OSStatus) {
+        lock.lock()
+        cmsSampleStatus = status
+        if status != noErr { cmsFailureCount += 1 }
         lock.unlock()
     }
 
@@ -110,10 +166,28 @@ final class FrameInterpolationStats {
         lock.unlock()
     }
 
-    func recordFailure() {
+    /// A completion arrived after its pair had already expired.
+    func recordLateCompletion() {
+        lock.lock()
+        lateCompletionCount += 1
+        lock.unlock()
+    }
+
+    func recordFailure(kind: FailureKind = .process) {
         lock.lock()
         failures += 1
+        switch kind {
+        case .process: processFailureCount += 1
+        case .busy: busyCount += 1
+        case .wrap: wrapFailureCount += 1
+        case .stale: staleCount += 1
+        case .sampleBuffer: cmsFailureCount += 1
+        }
         lock.unlock()
+    }
+
+    enum FailureKind {
+        case process, busy, wrap, stale, sampleBuffer
     }
 
     func setQueueDepth(_ depth: Int) {
@@ -131,6 +205,12 @@ final class FrameInterpolationStats {
             failures = 0
             currentQueueDepth = 0
             isDegraded = false
+            busyCount = 0
+            wrapFailureCount = 0
+            staleCount = 0
+            cmsFailureCount = 0
+            processFailureCount = 0
+            lateCompletionCount = 0
             buckets = [Bucket](repeating: Bucket(), count: Self.bucketCount)
         }
         lock.unlock()
@@ -173,7 +253,19 @@ final class FrameInterpolationStats {
             queueDepth: currentQueueDepth,
             droppedFrames: droppedFrames,
             timeouts: timeouts,
-            failures: failures
+            failures: failures,
+            inputSize: inputSize,
+            inputFormat: inputFormat,
+            frameIntervalMs: frameIntervalMs,
+            destinationInfo: destinationInfo,
+            lastVTError: lastVTError,
+            cmsSampleStatus: cmsSampleStatus,
+            busyCount: busyCount,
+            wrapFailureCount: wrapFailureCount,
+            staleCount: staleCount,
+            cmsFailureCount: cmsFailureCount,
+            processFailureCount: processFailureCount,
+            lateCompletionCount: lateCompletionCount
         )
     }
 }

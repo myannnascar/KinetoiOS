@@ -61,7 +61,9 @@ import UIKit
     private let managerQueue = DispatchQueue(
         label: "app.kineto.fi.manager", qos: .userInitiated
     )
-    private lazy var manager = FrameInterpolationManager(replyQueue: managerQueue)
+    private lazy var manager = FrameInterpolationManager(
+        replyQueue: managerQueue, stats: stats
+    )
 
     private let stateLock = NSLock()
     private var enabled = false
@@ -293,6 +295,12 @@ import UIKit
         }
         lastPTS = frame.pts
         stats.recordInput()
+        stats.recordInputFormat(
+            width: CVPixelBufferGetWidth(frame.pixelBuffer),
+            height: CVPixelBufferGetHeight(frame.pixelBuffer),
+            format: CVPixelBufferGetPixelFormatType(frame.pixelBuffer),
+            intervalMs: frameInterval * 1000
+        )
 
         let degraded = degradedUntil != nil
         guard let previous, !degraded else {
@@ -389,8 +397,23 @@ import UIKit
                 switch result {
                 case let .success(payload):
                     self.stats.recordProcessing(milliseconds: payload.durationMilliseconds)
-                case .failure:
-                    self.stats.recordFailure()
+                case let .failure(error):
+                    if let specific = error as? FrameInterpolationManager.Failure {
+                        switch specific {
+                        case .busy:
+                            self.stats.recordFailure(kind: .busy)
+                        case .staleGeneration:
+                            self.stats.recordFailure(kind: .stale)
+                        case .frameWrapFailed, .parametersFailed:
+                            self.stats.recordFailure(kind: .wrap)
+                        case .destinationBufferFailed:
+                            break // already recorded by the manager
+                        default:
+                            self.stats.recordFailure()
+                        }
+                    } else {
+                        self.stats.recordFailure()
+                    }
                 }
                 let boxed = Box(result)
                 self.queue.async {
@@ -412,7 +435,13 @@ import UIKit
               let source = currentSource,
               source.generation == generation,
               generation == self.generation
-        else { return }
+        else {
+            // A completion that outlived its deadline. We still recorded its
+            // real cost and error at the callback site; here we only note that
+            // the result was no longer usable.
+            stats.recordLateCompletion()
+            return
+        }
 
         watchdog?.cancel()
         watchdog = nil
@@ -504,6 +533,7 @@ import UIKit
             sampleTiming: &timing,
             sampleBufferOut: &sample
         )
+        stats.recordSampleBufferStatus(status)
         return status == noErr ? sample : nil
     }
 }

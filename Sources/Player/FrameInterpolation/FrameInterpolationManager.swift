@@ -119,6 +119,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
 
     private let stateQueue = DispatchQueue(label: "app.kineto.fi.manager.state")
     private let replyQueue: DispatchQueue
+    private let stats: FrameInterpolationStats?
     private var processor: VTFrameProcessor?
     private var configuration: VTLowLatencyFrameInterpolationConfiguration?
     private var destinationFormat: OSType?
@@ -128,8 +129,9 @@ final class FrameInterpolationManager: @unchecked Sendable {
     private var inFlightToken: UInt64?
     private var nextToken: UInt64 = 0
 
-    init(replyQueue: DispatchQueue = .main) {
+    init(replyQueue: DispatchQueue = .main, stats: FrameInterpolationStats? = nil) {
         self.replyQueue = replyQueue
+        self.stats = stats
     }
 
     /// Invalidates a playback generation. Drops results produced for the old
@@ -200,6 +202,10 @@ final class FrameInterpolationManager: @unchecked Sendable {
             guard let destinationBuffer = Self.makeDestinationBuffer(
                 width: width, height: height, format: format, attributes: attributes
             ) else {
+                stats?.recordDestination(
+                    count: 1, valid: false, format: format, width: width, height: height
+                )
+                stats?.recordFailure(kind: .wrap)
                 finish(token: token, generation: generation)
                 replyQueue.async { reply(.failure(Failure.destinationBufferFailed)) }
                 return
@@ -226,6 +232,9 @@ final class FrameInterpolationManager: @unchecked Sendable {
                 return
             }
 
+            stats?.recordDestination(
+                count: 1, valid: true, format: format, width: width, height: height
+            )
             let destinationBox = Box(destinationBuffer)
             let replyBox = Box(reply)
             let queue = replyQueue
@@ -236,6 +245,10 @@ final class FrameInterpolationManager: @unchecked Sendable {
                 let elapsedMs = Date().timeIntervalSince(started) * 1000
                 self.finish(token: token, generation: generation)
                 if let error {
+                    stats?.recordVTError(
+                        code: (error as NSError).code,
+                        description: error.localizedDescription
+                    )
                     let failure = Failure.processFailed(
                         error.localizedDescription, (error as NSError).code
                     )
