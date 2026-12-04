@@ -2,17 +2,33 @@
 
 独立的 iOS 原型工程，用于验证 Apple VideoToolbox `VTFrameProcessor` 低延迟 AI 插帧能力。目标设备：iPhone 14 Pro Max（A16）。本工程不修改 KinetoiOS 正式播放器、不修改 MPVUI、不接入 Jellyfin，也不添加任何 SwiftPM 依赖。
 
-Bundle Identifier：`app.kineto.frameinterpolationlab` · Deployment Target：`iOS 26.0`。
+Bundle Identifier：`app.kineto.frameinterpolationlab` · Deployment Target：`iOS 26.0` · **兼容策略：只面向 iOS 27，不为旧版本做兼容降级**（见下）。
 
 ## 当前阶段
 
 **Stage 1（能力探测）**：能力检测页展示设备型号、iOS 版本、构建工具链信息、isSupported、1280×720 / 1920×1080 配置创建结果。已通过真机验收。
 
-**Stage 2（真实帧插值）**：插帧测试页从 Bundle 内真实 SDR 视频（H.264、23.976fps、720p/1080p）用 AVAssetReader 解码连续帧，取相邻 A/B，按 configuration 报告的像素格式与 destinationPixelBufferAttributes 创建目标 buffer，以 `VTLowLatencyFrameInterpolationParameters` 相位 `[0.5]` 调用 `try await processor.process(parameters:)` 生成 M；展示 A/M/B、PTS、耗时、错误码，并保存到照片。输出 M 会与 A/B 做像素内容对比，若完全相同则界面明确提示需复核（不伪造成功）。**Stage 3（Benchmark）未实现。**
+**Stage 2（真实帧插值）**：AVAssetReader 解码真实相邻帧 → `VTLowLatencyFrameInterpolationParameters` 相位 `[0.5]` → `try await processor.process(parameters:)` → A/M/B 展示。已真机通过（720p 9.95ms、1080p 33.31ms）。
+
+**Stage 2.1（证据补强）**：
+- **PTS 修正**：旧写法先把 `CMTime` 转 Double 秒再 `CMTime(seconds:preferredTimescale:)` 量化，在 timescale=600 下把精确中点 0.145833333 截成 87/600=0.145000（-0.833ms）。新写法 `midpoint(of:and:)` 用整数 tick 且时基翻倍：75/600 与 100/600 → 175/1200=0.145833333（零误差）。
+- **质量验证素材**：新增匀速水平、多物体不同速度、遮挡三组运动视频（720p/1080p 各一，见下）。界面明确提示「字节不同 ≠ 质量合格」，M 是否为正确中间帧须由导出的 PNG 人工判定。
+- **PNG 导出**：A/M/B 从真实 CVPixelBuffer 经 CIContext/CGImageDestination 导出 PNG 到 App Documents，按原始像素尺寸，逐张记录文件名/尺寸/字节数/错误。
+- **闪退修复**：`Info.plist` 补 `NSPhotoLibraryAddUsageDescription`（此前点击保存到照片因缺 key 被系统终止）。
+- **iOS 27-only**：本工程只考虑 iOS 27 兼容；Deployment Target 26.0 只用于 SDK 编译，不是对 iOS 26 运行的承诺。
+
+**Stage 3（Benchmark）未实现。**
 
 ## 测试视频来源
 
-`Resources/TestVideos/test_720p_23976.mp4` 与 `test_1080p_23976.mp4`：由本项目一次性 Swift 脚本用 CoreGraphics 绘制运动场景（横向快速移动方块 + 反向移动圆 + 网格参考），经 AVAssetWriter/H.264 真实编码生成，23.976fps（时间轴 1001/24000），各 90 帧。这是**真实编码的 SDR 视频**，不是随机像素数据；生成脚本属一次性探针，task 结束已删除。实测：720p 93KB / 1080p 156KB，均可被 AVAssetReader 解码出 90 帧连续 CVPixelBuffer。
+| 文件 | 场景 | 来源 |
+| :--- | :--- | :--- |
+| `test_720p_23976.mp4` / `test_1080p_23976.mp4` | 移动方块 + 反向圆 + 网格 | Stage 2 一次性脚本，CoreGraphics 绘制 + H.264 编码，90 帧，23.976fps |
+| `uniform_horizontal_{720p,1080p}.mp4` | 单物体匀速水平运动 | Stage 2.1 脚本绘制 + H.264 编码，96 帧，23.976fps |
+| `multi_speed_{720p,1080p}.mp4` | 三物体不同速度/方向 | 同上 |
+| `occlusion_{720p,1080p}.mp4` | 快速前景遮挡静态背景物体 | 同上 |
+
+全部为**真实 H.264 编码的 SDR 视频**（`avc1`，timescale=600，帧间隔 25 ticks），可被 AVAssetReader 解码为真实 CVPixelBuffer；生成脚本为一次性探针已删除。**未包含真实 SDR 影视画面素材**（本机无 ffmpeg / 无授权影视源）——此项验证标记为「未验证」，合成运动场景的结果不得替代影视画面结论。
 
 ## 目录结构
 
@@ -24,17 +40,18 @@ FrameInterpolationLab/
 │   ├── App/FrameInterpolationLabApp.swift
 │   ├── Models/
 │   │   ├── CapabilityProbeResult.swift
-│   │   └── InterpolationTestResult.swift
+│   │   └── InterpolationTestResult.swift  # 含 PNG 导出结果/相位/时基
 │   ├── Services/
 │   │   ├── CapabilityProbe.swift          # Stage 1 能力检测
 │   │   ├── PixelBufferFactory.swift       # 按官方 attributes 创建 buffer
 │   │   ├── VideoFrameExtractor.swift      # AVAssetReader 真实帧提取
-│   │   ├── VTInterpolationService.swift   # VTFrameProcessor 封装
-│   │   └── PixelBufferImageConverter.swift
+│   │   ├── VTInterpolationService.swift   # VTFrameProcessor 封装 + PTS 精确中点
+│   │   └── PixelBufferImageConverter.swift # PNG 导出 + 相册保存
 │   └── Views/
 │       ├── CapabilityView.swift
-│       └── InterpolationTestView.swift    # A/M/B 展示 + 耗时/错误
-└── Resources/TestVideos/               # 真实 SDR 测试视频（720p/1080p）
+│       ├── InterpolationTestModel.swift   # 测试流程/场景/导出
+│       └── InterpolationTestView.swift    # A/M/B 展示 + 审计字段 + 导出结果
+└── Resources/TestVideos/               # 真实编码 SDR 测试视频（8 个）
 ```
 
 ## 构建与安装
