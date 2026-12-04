@@ -44,7 +44,7 @@ jobs:
           PLIST="FrameInterpolationLab/Sources/Info.plist"
           plutil -replace FIABuildXcodeVersion -string "$(xcodebuild -version | tr '\n' ' ')" "$PLIST"
           plutil -replace FIABuildSwiftVersion -string "$(swift --version 2>&1 | head -n 1)" "$PLIST"
-          plutil -replace FIABuildSDK -string "$(xcodebuild -showsdks | grep 'iOS .* SDK' | head -n 1 | xargs)" "$PLIST"
+          plutil -replace FIABuildSDK -string "$(xcodebuild -showsdks | grep -E '^[[:space:]]*iOS [0-9]+\.[0-9]+[[:space:]]' | head -n 1 | xargs)" "$PLIST"
           plutil -replace FIABuildArch -string "$(uname -m)" "$PLIST"
           plutil -replace FIABuildCommit -string "$(git rev-parse --short HEAD)" "$PLIST"
 
