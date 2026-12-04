@@ -52,9 +52,11 @@ enum VTInterpolationService {
             throw InterpolationError.destinationBufferFailed
         }
 
-        // 输出 PTS = 两输入帧的中点（官方要求与原始时间轴对齐）
-        let seconds = (CMTimeGetSeconds(previous.pts) + CMTimeGetSeconds(source.pts)) / 2.0
-        let outputPTS = CMTime(seconds: seconds, preferredTimescale: source.pts.timescale)
+        // 输出 PTS = 两输入帧的精确中点。
+        // 修正（Stage 2.1）：旧写法先把 CMTime 转 Double 秒再 CMTime(seconds:preferredTimescale:)
+        // 重新量化，在 timescale=600 下把 0.145833333 截成 87/600=0.145000（误差 -0.833ms）。
+        // 新写法用整数 tick 求中点并把时基翻倍，175/1200=0.145833333，零浮点误差。
+        let outputPTS = Self.midpoint(of: previous.pts, and: source.pts)
 
         guard let previousFrame = VTFrameProcessorFrame(buffer: previous.buffer, presentationTimeStamp: previous.pts),
               let sourceFrame = VTFrameProcessorFrame(buffer: source.buffer, presentationTimeStamp: source.pts),
@@ -100,6 +102,20 @@ enum VTInterpolationService {
             sessionStartDuration: sessionStartDuration,
             processDuration: processDuration
         )
+    }
+
+    /// 两个 CMTime 的精确中点：统一到更高时基后用整数 tick 求平均，避免浮点秒数二次量化误差。
+    /// 例：75/600 与 100/600 → 175/1200 = 0.145833333（精确中点）。
+    static func midpoint(of a: CMTime, and b: CMTime) -> CMTime {
+        guard a.timescale > 0, b.timescale > 0 else { return a }
+        if a.timescale == b.timescale {
+            return CMTime(value: a.value + b.value, timescale: a.timescale * 2)
+        }
+        // 不同时基：统一到较大时基（取 2 倍以容纳半 tick），整数换算后求中点。
+        let ts = max(a.timescale, b.timescale) * 2
+        let av = CMTimeConvertScale(a, timescale: ts, method: .default).value
+        let bv = CMTimeConvertScale(b, timescale: ts, method: .default).value
+        return CMTime(value: av + bv, timescale: ts)
     }
 
     enum InterpolationError: LocalizedError, CustomNSError {
