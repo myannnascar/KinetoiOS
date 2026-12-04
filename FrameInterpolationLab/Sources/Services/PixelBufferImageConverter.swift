@@ -80,29 +80,13 @@ enum PixelBufferImageConverter {
         return UIImage(cgImage: cgImage)
     }
 
-    /// 保留原有「保存到照片」能力，但使用 completion 捕获错误；权限由 Info.plist 的
-    /// NSPhotoLibraryAddUsageDescription 提供（Stage 2.1 补上，修复此前未配 key 导致的闪退）。
-    static func requestSaveToPhotos(_ buffer: CVPixelBuffer, label: String, completion: @escaping (Bool, String?) -> Void) {
-        guard let image = uiImage(from: buffer) else {
-            completion(false, "\(label): 无法从 CVPixelBuffer 生成 UIImage")
-            return
-        }
-        UIImageWriteToSavedPhotosAlbum(image, SaveDelegate.shared,
-                                       #selector(SaveDelegate.image(_:didFinishSavingWithError:contextInfo:)),
-                                       label as NSString)
-        completion(true, nil) // 请求已提交；最终成功/失败通过 delegate 回调另行记录
-    }
-
-    private final class SaveDelegate: NSObject {
-        static let shared = SaveDelegate()
-        @objc func image(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer?) {
-            let label = (contextInfo as? NSString) as String? ?? "image"
-            if let error {
-                print("[FIALab] save to photos failed for \(label): \(error.localizedDescription)")
-            } else {
-                print("[FIALab] save to photos OK for \(label)")
-            }
-        }
+    /// 保留「保存到照片」能力；权限由 Info.plist 的 NSPhotoLibraryAddUsageDescription 提供
+    /// （Stage 2.1 补上，修复此前未配 key 导致的闪退）。不设 delegate 以避免 Swift 6 指针桥接问题；
+    /// 可靠的可独立检查结果由 exportPNG 提供。
+    static func requestSaveToPhotos(_ buffer: CVPixelBuffer) -> Bool {
+        guard let image = uiImage(from: buffer) else { return false }
+        UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+        return true // 请求已提交；写入结果由系统处理，独立检查请用 PNG 导出
     }
 
     enum ExportError: LocalizedError {
