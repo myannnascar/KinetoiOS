@@ -52,11 +52,11 @@ final class FrameInterpolationManager: @unchecked Sendable {
     /// availability guard and no legacy fallback.
     static func isSupported(width: Int = 1920, height: Int = 1080) -> Bool {
         guard VTLowLatencyFrameInterpolationConfiguration.isSupported else { return false }
-        guard let configuration = VTLowLatencyFrameInterpolationConfiguration(
+        guard VTLowLatencyFrameInterpolationConfiguration(
             frameWidth: width,
             frameHeight: height,
             numberOfInterpolatedFrames: 1
-        ) else { return false }
+        ) != nil else { return false }
         guard let maximumDimension = VTLowLatencyFrameInterpolationConfiguration
             .maximumDimension(forSpatialScaleFactor: 1),
             let maximumPixelCount = VTLowLatencyFrameInterpolationConfiguration
@@ -79,7 +79,8 @@ final class FrameInterpolationManager: @unchecked Sendable {
         guard width > 0, height > 0, width <= 1920, height <= 1080 else { return false }
         // Preserve Dolby Vision RPU metadata: never route those frames through
         // VideoToolbox interpolation, which would invalidate the side data.
-        if CVBufferGetAttachment(pixelBuffer, "DolbyVisionRPUData" as CFString, nil) != nil {
+        if let rpu = CVBufferCopyAttachment(pixelBuffer, "DolbyVisionRPUData" as CFString, nil) {
+            rpu.release()
             return false
         }
         return isSupported(width: width, height: height)
@@ -207,9 +208,13 @@ final class FrameInterpolationManager: @unchecked Sendable {
             let destinationBox = Box(destinationBuffer)
             let replyBox = Box(reply)
             let queue = replyQueue
+            // Official iOS 27 signature returns a non-throwing AsyncSequence;
+            // the work happens only while the sequence is iterated. Errors are
+            // delivered through that sequence, not via a throwing call.
             Task.detached {
+                let sequence = processorBox.value.process(parameters: parametersBox.value)
                 do {
-                    try processorBox.value.process(parameters: parametersBox.value)
+                    for try await _ in sequence {}
                     self.finish(generation: generation)
                     queue.async { replyBox.value(.success(destinationBox.value)) }
                 } catch {

@@ -29,7 +29,7 @@ import UIKit
     private static let maximumBacklog = 3
     private static let timeoutMilliseconds = 160
 
-    private struct Frame {
+    private struct Frame: @unchecked Sendable {
         let sample: AnyObject
         let renderer: AnyObject
         let pixelBuffer: CVPixelBuffer
@@ -130,19 +130,19 @@ import UIKit
 
     @MainActor
     private func installHook() {
-        guard let layer = Self.videoDisplayLayer(),
-              let renderer = layer.sampleBufferRenderer as? AnyObject
-        else { return }
+        guard let layer = Self.videoDisplayLayer() else { return }
+        let renderer = layer.sampleBufferRenderer as AnyObject
         stateLock.lock()
         let alreadyHooked = hookedRenderer?.object === renderer && originalIMP != nil
         stateLock.unlock()
         if alreadyHooked { return }
         removeHook()
 
-        let originalClass: AnyClass = object_getClass(renderer)
-        guard let implementation = class_getMethodImplementation(
-            originalClass, enqueueSelector
-        ) else { return }
+        guard let originalClass: AnyClass = object_getClass(renderer),
+              let implementation = class_getMethodImplementation(
+                  originalClass, enqueueSelector
+              )
+        else { return }
 
         let name = "KinetoFrameInterpolation_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         guard let subclass = objc_allocateClassPair(originalClass, name, 0) else { return }
@@ -169,7 +169,7 @@ import UIKit
     private func removeHook() {
         stateLock.lock()
         let renderer = hookedRenderer?.object
-        let originalClass = hookedClass
+        let originalClass: AnyClass? = hookedClass
         hookedRenderer = nil
         hookedClass = nil
         originalIMP = nil
@@ -228,8 +228,8 @@ import UIKit
     }
 
     private func handle(_ buffer: AnyObject, renderer: AnyObject) {
+        let sample = buffer as! CMSampleBuffer
         guard isEnabled,
-              let sample = buffer as? CMSampleBuffer,
               let pixelBuffer = CMSampleBufferGetImageBuffer(sample),
               FrameInterpolationManager.isEligible(pixelBuffer: pixelBuffer)
         else {
@@ -356,9 +356,8 @@ import UIKit
         pixelBuffer: CVPixelBuffer,
         pts: CMTime
     ) -> CMSampleBuffer? {
-        guard let original = template as? CMSampleBuffer,
-              let format = CMSampleBufferGetFormatDescription(original)
-        else { return nil }
+        let original = template as! CMSampleBuffer
+        guard let format = CMSampleBufferGetFormatDescription(original) else { return nil }
         var timing = CMSampleTimingInfo(
             duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid
         )
