@@ -6,9 +6,13 @@ Bundle Identifier：`app.kineto.frameinterpolationlab` · Deployment Target：`i
 
 ## 当前阶段
 
-**Stage 1（能力探测）**：App 启动后展示真实设备型号、iOS 版本、构建工具链信息、`VTLowLatencyFrameInterpolationConfiguration.isSupported`，并尝试创建 1280×720 与 1920×1080 配置（展示成功/失败与具体错误、pixel buffer attributes、supportedPixelFormats）。**不执行插帧、不读取视频、不生成中间帧。**
+**Stage 1（能力探测）**：能力检测页展示设备型号、iOS 版本、构建工具链信息、isSupported、1280×720 / 1920×1080 配置创建结果。已通过真机验收。
 
-Stage 2（真实帧插值）与 Stage 3（Benchmark）在 Stage 1 真机验收通过后另行实现。
+**Stage 2（真实帧插值）**：插帧测试页从 Bundle 内真实 SDR 视频（H.264、23.976fps、720p/1080p）用 AVAssetReader 解码连续帧，取相邻 A/B，按 configuration 报告的像素格式与 destinationPixelBufferAttributes 创建目标 buffer，以 `VTLowLatencyFrameInterpolationParameters` 相位 `[0.5]` 调用 `try await processor.process(parameters:)` 生成 M；展示 A/M/B、PTS、耗时、错误码，并保存到照片。输出 M 会与 A/B 做像素内容对比，若完全相同则界面明确提示需复核（不伪造成功）。**Stage 3（Benchmark）未实现。**
+
+## 测试视频来源
+
+`Resources/TestVideos/test_720p_23976.mp4` 与 `test_1080p_23976.mp4`：由本项目一次性 Swift 脚本用 CoreGraphics 绘制运动场景（横向快速移动方块 + 反向移动圆 + 网格参考），经 AVAssetWriter/H.264 真实编码生成，23.976fps（时间轴 1001/24000），各 90 帧。这是**真实编码的 SDR 视频**，不是随机像素数据；生成脚本属一次性探针，task 结束已删除。实测：720p 93KB / 1080p 156KB，均可被 AVAssetReader 解码出 90 帧连续 CVPixelBuffer。
 
 ## 目录结构
 
@@ -18,10 +22,19 @@ FrameInterpolationLab/
 ├── Sources/
 │   ├── Info.plist                      # CFBundleExecutable=$(EXECUTABLE_NAME)
 │   ├── App/FrameInterpolationLabApp.swift
-│   ├── Models/CapabilityProbeResult.swift
-│   ├── Services/CapabilityProbe.swift  # 能力检测唯一入口
-│   └── Views/CapabilityView.swift
-└── Resources/TestVideos/               #  Stage 2 用；本阶段为空
+│   ├── Models/
+│   │   ├── CapabilityProbeResult.swift
+│   │   └── InterpolationTestResult.swift
+│   ├── Services/
+│   │   ├── CapabilityProbe.swift          # Stage 1 能力检测
+│   │   ├── PixelBufferFactory.swift       # 按官方 attributes 创建 buffer
+│   │   ├── VideoFrameExtractor.swift      # AVAssetReader 真实帧提取
+│   │   ├── VTInterpolationService.swift   # VTFrameProcessor 封装
+│   │   └── PixelBufferImageConverter.swift
+│   └── Views/
+│       ├── CapabilityView.swift
+│       └── InterpolationTestView.swift    # A/M/B 展示 + 耗时/错误
+└── Resources/TestVideos/               # 真实 SDR 测试视频（720p/1080p）
 ```
 
 ## 构建与安装
