@@ -105,9 +105,9 @@ import UIKit
             queue.sync { [weak self] in
                 guard let self else { return }
                 if let source = self.currentSource {
-                    self.emitDirect(source)
+                    self.emit(source)
                 }
-                for frame in self.waiting { self.emitDirect(frame) }
+                for frame in self.waiting { self.emit(frame) }
                 self.resetFrameState(dropOnly: false)
             }
             stateLock.lock()

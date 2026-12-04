@@ -34,7 +34,7 @@ final class FrameInterpolationStats {
     private static let bucketCount = 10
 
     private let lock = NSLock()
-    private var buckets = [Bucket](repeating: Bucket(), count: Self.bucketCount)
+    private var buckets = [Bucket](repeating: Bucket(), count: FrameInterpolationStats.bucketCount)
     private var droppedFrames = 0
     private var timeouts = 0
     private var failures = 0
