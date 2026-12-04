@@ -32,8 +32,8 @@ import UIKit
     let stats = FrameInterpolationStats()
 
     private static let maximumWaiting = 2
-    private static let degradationDuration: TimeInterval = 3
-    private static let timeoutsBeforeDegradation = 2
+    private static let degradationDuration: TimeInterval = 2
+    private static let timeoutsBeforeDegradation = 4
 
     private struct Frame {
         let sample: AnyObject
@@ -344,8 +344,15 @@ import UIKit
         currentSource = nil
     }
 
+    /// On-device data: 1080p VideoToolbox low-latency interpolation takes
+    /// ~33 ms for `process` alone and ~40–55 ms end to end including buffer
+    /// creation and callback delivery. The earlier 0.55 × interval budget was
+    /// only ~23 ms at 24 fps, so every result arrived after expiry and was
+    /// discarded (input 22 / interpolated 0 / 16 timeouts on the user's device).
+    /// mpv's native VO already enqueues ahead of presentation time, so holding
+    /// B for roughly one to one-and-a-half frame intervals is safe.
     private func budgetSeconds() -> TimeInterval {
-        min(max(frameInterval * 0.55, 0.008), 0.035)
+        min(max(frameInterval * 1.5, 0.050), 0.075)
     }
 
     private func startPair(reference: Frame, source: Frame) {
@@ -376,6 +383,15 @@ import UIKit
                 previous: aBox.value, source: bBox.value, generation: frameGeneration
             ) { [weak self] result in
                 guard let self else { return }
+                // Count every real VideoToolbox outcome here, before the
+                // pair-validity check. A late result still tells us the true
+                // processing cost even when its frame is no longer usable.
+                switch result {
+                case let .success(payload):
+                    self.stats.recordProcessing(milliseconds: payload.durationMilliseconds)
+                case .failure:
+                    self.stats.recordFailure()
+                }
                 let boxed = Box(result)
                 self.queue.async {
                     self.complete(pairID: pairID, generation: frameGeneration, result: boxed.value)
@@ -405,7 +421,6 @@ import UIKit
 
         switch result {
         case let .success(payload):
-            stats.recordProcessing(milliseconds: payload.durationMilliseconds)
             consecutiveTimeouts = 0
             if let reference = previous,
                let middle = makeInterpolatedSample(
@@ -419,9 +434,8 @@ import UIKit
                 emitDirect(middle as AnyObject, renderer: source.renderer)
                 stats.recordInterpolated()
             }
-        case let .failure(error):
-            stats.recordFailure()
-            _ = error
+        case .failure:
+            break
         }
         emit(source)
         previous = source
