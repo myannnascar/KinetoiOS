@@ -168,6 +168,9 @@ struct PlayerView: View {
         #endif
         .task { await begin() }
         .onChange(of: controller.ready) { _, ready in
+            // The native sample-buffer renderer exists by the time mpv reports
+            // playback ready, so retry the bridge attachment here as well.
+            if ready { controller.attachFrameInterpolation() }
             guard ready else { return }
             if !rateApplied {
                 rateApplied = true
@@ -180,6 +183,11 @@ struct PlayerView: View {
         .onChange(of: controller.finished) { _, done in
             if done { scheduleNextEpisode() }
         }
+        .onChange(of: surfaceReady) { _, ready in
+            // The mpv sample-buffer renderer only exists after the surface is
+            // attached in landscape geometry.
+            if ready { controller.attachFrameInterpolation() }
+        }
         .onDisappear {
             hideTask?.cancel()
             hudTask?.cancel()
@@ -190,6 +198,7 @@ struct PlayerView: View {
             // controller's portrait as part of the modal dismiss animation.
             // Forcing it here is what made the underlying page flash in
             // landscape and then rotate back (M4-15).
+            controller.teardownFrameInterpolation()
             controller.stop()
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showControls)
@@ -334,7 +343,9 @@ struct PlayerView: View {
     /// "HEVC · 1920×1080 · 60FPS · 硬解 VideoToolbox" — codec facts from the
     /// server, decode path from mpv (`playbackDiagnostics`), never guessed.
     private var statusLine: some View {
-        let parts = [techLine, controller.decoderLine].compactMap { $0 }.filter { !$0.isEmpty }
+        let interpolation = controller.frameInterpolationEnabled ? "插帧 2×" : nil
+        let parts = [techLine, controller.decoderLine, interpolation]
+            .compactMap { $0 }.filter { !$0.isEmpty }
         return HStack {
             Text(parts.isEmpty ? "直接播放" : parts.joined(separator: " · "))
                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
@@ -705,6 +716,34 @@ struct PlayerView: View {
 
         case .settings:
             VStack(alignment: .leading, spacing: 0) {
+                // Real-time 2× interpolation. Default off; the toggle is
+                // disabled when the device cannot run the VideoToolbox
+                // low-latency processor, which keeps the original output path.
+                Toggle(isOn: Binding(
+                    get: { controller.frameInterpolationEnabled },
+                    set: { controller.setFrameInterpolationEnabled($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("实时插帧 2×")
+                            .font(.subheadline)
+                            .foregroundStyle(
+                                controller.frameInterpolationAvailable
+                                    ? Color.white : Color.white.opacity(0.45)
+                            )
+                        if !controller.frameInterpolationAvailable {
+                            Text("此设备不支持")
+                                .font(.caption2)
+                                .foregroundStyle(Color.white.opacity(0.4))
+                        }
+                    }
+                }
+                .tint(K.accent)
+                .disabled(!controller.frameInterpolationAvailable)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+
+                PanelDivider()
+
                 Toggle(isOn: $showDiagnostics) {
                     Text("诊断信息")
                         .font(.subheadline)

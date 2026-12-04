@@ -28,6 +28,11 @@ final class PlaybackController: ObservableObject {
     /// title's artwork until this flips, so opening a video looks like a
     /// cross-fade instead of a blank wait.
     @Published private(set) var hasFrame = false
+    /// Real-time 2× frame interpolation (VideoToolbox low-latency processor).
+    /// Default off; only offered on devices/reporting capability.
+    @Published private(set) var frameInterpolationAvailable = false
+    @Published private(set) var frameInterpolationEnabled = false
+    private static let frameInterpolationDefaultsKey = "player.frameInterpolation"
 
     /// MPVUI renders no Chinese glyphs itself (official: "MPVUI ships no fonts").
     /// Intercept plain-text subtitles and draw them with SwiftUI's system font,
@@ -97,9 +102,40 @@ final class PlaybackController: ObservableObject {
         player.setTextSubtitleInterceptionEnabled(true)
         // Needed for the decoder figure shown in the status line.
         player.setDiagnosticsEnabled(true)
+        frameInterpolationAvailable = FrameInterpolationManager.isSupported()
+        let requested = UserDefaults.standard.bool(forKey: Self.frameInterpolationDefaultsKey)
+            && frameInterpolationAvailable
+        frameInterpolationEnabled = requested
+        if requested {
+            SampleBufferInterpolationBridge.shared.setEnabled(true)
+        }
         startStatusPump()
         startSubtitlePump()
         startEventPump()
+    }
+
+    // MARK: - Frame interpolation
+
+    /// User switch. Persisted, default off, and forced off on unsupported
+    /// hardware. Toggling off restores the untouched MPV output path.
+    func setFrameInterpolationEnabled(_ enabled: Bool) {
+        let next = enabled && frameInterpolationAvailable
+        frameInterpolationEnabled = next
+        UserDefaults.standard.set(enabled, forKey: Self.frameInterpolationDefaultsKey)
+        SampleBufferInterpolationBridge.shared.setEnabled(next)
+        SampleBufferInterpolationBridge.shared.invalidate()
+    }
+
+    /// Re-attaches the bridge after the landscape mpv surface has been created.
+    func attachFrameInterpolation() {
+        guard frameInterpolationEnabled else { return }
+        SampleBufferInterpolationBridge.shared.attachIfNeeded()
+    }
+
+    /// PlayerView teardown only (not called by auto-advance): leaves the saved
+    /// preference intact but removes the runtime hook from the dying surface.
+    func teardownFrameInterpolation() {
+        SampleBufferInterpolationBridge.shared.setEnabled(false)
     }
 
     // MARK: - Playback
@@ -121,6 +157,9 @@ final class PlaybackController: ObservableObject {
         finished = false
         hasFrame = false
         decoderLine = nil
+        // New source = new frame-interpolation generation. No old frame may
+        // survive into this playback period.
+        SampleBufferInterpolationBridge.shared.invalidate()
 
         player.load(url, playAutomatically: true, startTime: .seconds(max(0, startSeconds)))
         isPaused = false
@@ -181,10 +220,12 @@ final class PlaybackController: ObservableObject {
 
     /// Absolute seek (progress slider). Server progress pump uses the new position.
     func seek(to seconds: Double) {
+        SampleBufferInterpolationBridge.shared.invalidate()
         player.seek(to: .seconds(max(0, seconds)))
     }
 
     func skip(by seconds: Double) {
+        SampleBufferInterpolationBridge.shared.invalidate()
         player.seek(by: .seconds(seconds))
     }
 
@@ -214,6 +255,7 @@ final class PlaybackController: ObservableObject {
         let session = self.session
         let finalTicks = Self.ticks(position)
 
+        SampleBufferInterpolationBridge.shared.invalidate()
         player.stop()
 
         self.client = nil

@@ -1,8 +1,10 @@
 name: KinetoiOS
 options:
   bundleIdPrefix: app.kineto
+  # 2026-12-05 project-wide rule: iOS 27.2 is the minimum for every target
+  # and every build configuration. No legacy-system fallbacks anywhere.
   deploymentTarget:
-    iOS: 18.0
+    iOS: 27.2
   groupSortPosition: top
 
 packages:
