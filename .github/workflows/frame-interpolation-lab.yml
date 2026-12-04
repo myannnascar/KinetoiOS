@@ -1,0 +1,111 @@
+name: FrameInterpolationLab build (unsigned IPA for sideload)
+
+# Independent workflow. ios-build.yml is intentionally untouched.
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/frame-interpolation-lab]
+    paths:
+      - 'FrameInterpolationLab/**'
+      - '.github/workflows/frame-interpolation-lab.yml'
+
+jobs:
+  build:
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Xcode toolchain (saved to artifact)
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          {
+            echo "=== xcodebuild -version ==="
+            xcodebuild -version
+            echo "=== swift --version ==="
+            swift --version
+            echo "=== xcodebuild -showsdks ==="
+            xcodebuild -showsdks
+            echo "=== uname -m ==="
+            uname -m
+          } 2>&1 | tee toolchain-info.log
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec FrameInterpolationLab/project.yml
+
+      - name: Embed real toolchain metadata into Info.plist
+        run: |
+          set -euo pipefail
+          PLIST="FrameInterpolationLab/Sources/Info.plist"
+          plutil -replace FIABuildXcodeVersion -string "$(xcodebuild -version | tr '\n' ' ')" "$PLIST"
+          plutil -replace FIABuildSwiftVersion -string "$(swift --version 2>&1 | head -n 1)" "$PLIST"
+          plutil -replace FIABuildSDK -string "$(xcodebuild -showsdks | grep 'iOS .* SDK' | head -n 1 | xargs)" "$PLIST"
+          plutil -replace FIABuildArch -string "$(uname -m)" "$PLIST"
+          plutil -replace FIABuildCommit -string "$(git rev-parse --short HEAD)" "$PLIST"
+
+      - name: Build unsigned .app (device slice)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project FrameInterpolationLab/FrameInterpolationLab.xcodeproj \
+            -scheme FrameInterpolationLab \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/FrameInterpolationLab.xcarchive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee frame-interpolation-lab-build-archive.log
+
+      - name: Verify app bundle metadata
+        run: |
+          set -euo pipefail
+          APP="build/FrameInterpolationLab.xcarchive/Products/Applications/FrameInterpolationLab.app"
+          test -d "$APP"
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          test -n "$EXE"
+          test -f "$APP/$EXE"
+          BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          echo "CFBundleExecutable=$EXE"
+          echo "CFBundleIdentifier=$BID"
+          test "$BID" = "app.kineto.frameinterpolationlab"
+          echo "Bundle metadata OK"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="build/FrameInterpolationLab.xcarchive/Products/Applications/FrameInterpolationLab.app"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry FrameInterpolationLab-unsigned.ipa Payload
+          ls -lh FrameInterpolationLab-unsigned.ipa
+
+      - name: Upload toolchain info
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame-interpolation-lab-toolchain-info
+          path: toolchain-info.log
+          if-no-files-found: ignore
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame-interpolation-lab-build-log
+          path: frame-interpolation-lab-build-archive.log
+          if-no-files-found: ignore
+
+      - name: Upload unsigned IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame-interpolation-lab-unsigned-ipa
+          path: FrameInterpolationLab-unsigned.ipa
+          if-no-files-found: error
