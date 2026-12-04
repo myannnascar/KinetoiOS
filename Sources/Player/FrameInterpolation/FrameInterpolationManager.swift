@@ -122,6 +122,11 @@ final class FrameInterpolationManager: @unchecked Sendable {
     private let stats: FrameInterpolationStats?
     private var processor: VTFrameProcessor?
     private var configuration: VTLowLatencyFrameInterpolationConfiguration?
+    /// WWDC25 session 300 explicitly recommends creating CVPixelBuffer pools
+    /// from the configuration's source/destination attributes instead of
+    /// allocating a fresh buffer for every frame.
+    private var destinationPool: CVPixelBufferPool?
+    private var resolvedAttributes: [String: Any] = [:]
     private var destinationFormat: OSType?
     private var configuredWidth = 0
     private var configuredHeight = 0
@@ -154,7 +159,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
         reply: @escaping @Sendable (Result<ResultPayload, Error>) -> Void
     ) {
         let started = Date()
-        let prepared: Result<(VTFrameProcessor, OSType, CMTime, [String: Any], UInt64), Error> =
+        let prepared: Result<(VTFrameProcessor, OSType, CVPixelBuffer, CMTime, UInt64, Int, Int), Error> =
             stateQueue.sync {
                 guard generation == activeGeneration else {
                     return .failure(Failure.staleGeneration)
@@ -173,22 +178,25 @@ final class FrameInterpolationManager: @unchecked Sendable {
                 } catch {
                     return .failure(error)
                 }
-                guard let processor, let destinationFormat, let configuration else {
+                guard let processor, let destinationFormat else {
                     return .failure(Failure.unsupported)
+                }
+                guard let destinationBuffer = self.acquireDestinationBufferLocked(
+                    width: width, height: height, format: destinationFormat
+                ) else {
+                    return .failure(Failure.destinationBufferFailed)
                 }
                 nextToken &+= 1
                 let token = nextToken
                 inFlightToken = token
-                let attributes: [String: Any] = Dictionary(
-                    uniqueKeysWithValues: configuration.destinationPixelBufferAttributes
-                        .map { ($0.key, $0.value as Any) }
-                )
                 return .success((
                     processor,
                     destinationFormat,
+                    destinationBuffer,
                     Self.midpoint(of: previous.pts, and: source.pts),
-                    attributes,
-                    token
+                    token,
+                    width,
+                    height
                 ))
             }
 
@@ -196,20 +204,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
         case let .failure(error):
             replyQueue.async { reply(.failure(error)) }
             return
-        case let .success((processor, format, outputPTS, attributes, token)):
-            let width = CVPixelBufferGetWidth(source.pixelBuffer)
-            let height = CVPixelBufferGetHeight(source.pixelBuffer)
-            guard let destinationBuffer = Self.makeDestinationBuffer(
-                width: width, height: height, format: format, attributes: attributes
-            ) else {
-                stats?.recordDestination(
-                    count: 1, valid: false, format: format, width: width, height: height
-                )
-                stats?.recordFailure(kind: .wrap)
-                finish(token: token, generation: generation)
-                replyQueue.async { reply(.failure(Failure.destinationBufferFailed)) }
-                return
-            }
+        case let .success((processor, format, destinationBuffer, outputPTS, token, width, height)):
             guard let previousFrame = VTFrameProcessorFrame(
                 buffer: previous.pixelBuffer, presentationTimeStamp: previous.pts
             ), let sourceFrame = VTFrameProcessorFrame(
@@ -298,6 +293,46 @@ final class FrameInterpolationManager: @unchecked Sendable {
         } catch {
             throw Failure.sessionFailed(error.localizedDescription)
         }
+        // Official guidance (VTFrameProcessor_LowLatencyFrameInterpolation.h):
+        // combine destinationPixelBufferAttributes with app attributes via
+        // CVPixelBufferCreateResolvedAttributesDictionary, then build a
+        // CVPixelBufferPool. WWDC25 session 300 uses this for all VT effects.
+        let ownAttributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: format),
+            kCVPixelBufferWidthKey as String: NSNumber(value: width),
+            kCVPixelBufferHeightKey as String: NSNumber(value: height),
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        let attributeList = [
+            newConfiguration.destinationPixelBufferAttributes,
+            ownAttributes
+        ] as CFArray
+        var resolved: CFDictionary?
+        let resolvedStatus = CVPixelBufferCreateResolvedAttributesDictionary(
+            kCFAllocatorDefault, attributeList, &resolved
+        )
+        let attributes: [String: Any]
+        if resolvedStatus == noErr, let resolved {
+            attributes = resolved as? [String: Any] ?? ownAttributes
+        } else {
+            attributes = ownAttributes
+        }
+        resolvedAttributes = attributes
+
+        let poolAttributes: [String: Any] = [
+            kCVPixelBufferPoolMinimumBufferCountKey as String: NSNumber(value: 3),
+            kCVPixelBufferPoolMaximumBufferAgeKey as String: NSNumber(value: 1.0)
+        ]
+        var pool: CVPixelBufferPool?
+        let poolStatus = CVPixelBufferPoolCreate(
+            kCFAllocatorDefault,
+            poolAttributes as CFDictionary,
+            attributes as CFDictionary,
+            &pool
+        )
+        destinationPool = poolStatus == noErr ? pool : nil
+
         processor = newProcessor
         configuration = newConfiguration
         destinationFormat = format
@@ -310,26 +345,43 @@ final class FrameInterpolationManager: @unchecked Sendable {
         inFlightToken = nil
         processor = nil
         configuration = nil
+        destinationPool = nil
+        resolvedAttributes = [:]
         destinationFormat = nil
         configuredWidth = 0
         configuredHeight = 0
     }
 
-    private static func makeDestinationBuffer(
-        width: Int, height: Int, format: OSType, attributes: [String: Any]
+    /// Must be called on `stateQueue`. Pool reuse removes one full pixel-buffer
+    /// allocation from every 1080p frame pair; the fallback keeps behaviour
+    /// correct if the system declines to create a pool.
+    private func acquireDestinationBufferLocked(
+        width: Int, height: Int, format: OSType
     ) -> CVPixelBuffer? {
-        var attributes = attributes
-        attributes[kCVPixelBufferPixelFormatTypeKey as String] = NSNumber(value: format)
-        attributes[kCVPixelBufferWidthKey as String] = NSNumber(value: width)
-        attributes[kCVPixelBufferHeightKey as String] = NSNumber(value: height)
-        attributes[kCVPixelBufferIOSurfacePropertiesKey as String] = [:]
-        attributes[kCVPixelBufferMetalCompatibilityKey as String] = true
         var buffer: CVPixelBuffer?
+        if let destinationPool,
+           CVPixelBufferPoolCreatePixelBuffer(
+               kCFAllocatorDefault, destinationPool, &buffer
+           ) == noErr, let buffer
+        {
+            return buffer
+        }
+        var attributes = resolvedAttributes
+        if attributes.isEmpty {
+            attributes = [
+                kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: format),
+                kCVPixelBufferWidthKey as String: NSNumber(value: width),
+                kCVPixelBufferHeightKey as String: NSNumber(value: height),
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                kCVPixelBufferMetalCompatibilityKey as String: true
+            ]
+        }
+        var fallback: CVPixelBuffer?
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault, width, height, format,
-            attributes as CFDictionary, &buffer
+            attributes as CFDictionary, &fallback
         )
-        return status == kCVReturnSuccess ? buffer : nil
+        return status == noErr ? fallback : nil
     }
 
     deinit {

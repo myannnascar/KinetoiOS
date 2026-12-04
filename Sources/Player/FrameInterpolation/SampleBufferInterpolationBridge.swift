@@ -91,6 +91,15 @@ import UIKit
     private var consecutiveTimeouts = 0
     private var degradedUntil: Date?
 
+    /// A format description derived from an interpolated buffer is reused
+    /// while it still matches. Validated with the official
+    /// CMVideoFormatDescriptionMatchesImageBuffer before every use.
+    private var cachedDescription: CMVideoFormatDescription?
+    private var recordedWidth = 0
+    private var recordedHeight = 0
+    private var recordedFormat: OSType = 0
+    private var recordedIntervalMs: Double = 0
+
     // MARK: - Lifecycle (main actor)
 
     @MainActor
@@ -309,12 +318,23 @@ import UIKit
         }
         lastPTS = frame.pts
         stats.recordInput()
-        stats.recordInputFormat(
-            width: CVPixelBufferGetWidth(frame.pixelBuffer),
-            height: CVPixelBufferGetHeight(frame.pixelBuffer),
-            format: CVPixelBufferGetPixelFormatType(frame.pixelBuffer),
-            intervalMs: frameInterval * 1000
-        )
+        let width = CVPixelBufferGetWidth(frame.pixelBuffer)
+        let height = CVPixelBufferGetHeight(frame.pixelBuffer)
+        let format = CVPixelBufferGetPixelFormatType(frame.pixelBuffer)
+        let intervalMs = frameInterval * 1000
+        // Format diagnostics are constant for a stream; avoid allocating a
+        // formatted string and taking the stats lock twice on every frame.
+        if width != recordedWidth || height != recordedHeight || format != recordedFormat
+            || abs(intervalMs - recordedIntervalMs) > 0.5
+        {
+            recordedWidth = width
+            recordedHeight = height
+            recordedFormat = format
+            recordedIntervalMs = intervalMs
+            stats.recordInputFormat(
+                width: width, height: height, format: format, intervalMs: intervalMs
+            )
+        }
 
         let degraded = degradedUntil != nil
         guard let previous, !degraded else {
@@ -546,15 +566,24 @@ import UIKit
         if let attachments = CVBufferCopyAttachments(templateBuffer, .shouldPropagate) {
             CVBufferSetAttachments(pixelBuffer, attachments, .shouldPropagate)
         }
-        var description: CMVideoFormatDescription?
-        let descriptionStatus = CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescriptionOut: &description
-        )
-        guard descriptionStatus == noErr, let description else {
-            stats.recordSampleBufferStatus(descriptionStatus)
-            return nil
+        let description: CMVideoFormatDescription
+        if let cached = cachedDescription,
+           CMVideoFormatDescriptionMatchesImageBuffer(cached, pixelBuffer)
+        {
+            description = cached
+        } else {
+            var created: CMVideoFormatDescription?
+            let descriptionStatus = CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixelBuffer,
+                formatDescriptionOut: &created
+            )
+            guard descriptionStatus == noErr, let created else {
+                stats.recordSampleBufferStatus(descriptionStatus)
+                return nil
+            }
+            cachedDescription = created
+            description = created
         }
 
         var timing = CMSampleTimingInfo(
