@@ -42,6 +42,13 @@ import UIKit
         init(_ object: AnyObject) { self.object = object }
     }
 
+    /// CoreMedia values are not Sendable; each box is handed to exactly one
+    /// queue closure and never mutated.
+    private final class Box<T>: @unchecked Sendable {
+        let value: T
+        init(_ value: T) { self.value = value }
+    }
+
     private let queue = DispatchQueue(
         label: "app.kineto.fi.bridge", qos: .userInitiated
     )
@@ -285,8 +292,9 @@ import UIKit
             generation: generation
         ) { [weak self] result in
             guard let self else { return }
+            let boxed = Box(result)
             self.queue.async {
-                self.completePair(source: source, generation: generation, result: result)
+                self.completePair(source: source, generation: generation, result: boxed.value)
             }
         }
 
