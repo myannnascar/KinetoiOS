@@ -568,7 +568,7 @@ import UIKit
         }
         let description: CMVideoFormatDescription
         if let cached = cachedDescription,
-           CMVideoFormatDescriptionMatchesImageBuffer(cached, pixelBuffer)
+           CMVideoFormatDescriptionMatchesImageBuffer(cached, imageBuffer: pixelBuffer)
         {
             description = cached
         } else {
