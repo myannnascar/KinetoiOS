@@ -1,4 +1,5 @@
 import Foundation
+import AVFAudio
 import MPVUI
 
 /// Owns the MPV player, the server-authoritative progress pump (铁律 3),
@@ -89,8 +90,19 @@ final class PlaybackController: ObservableObject {
     private var subtitleTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
     private var interpolationStatsTask: Task<Void, Never>?
+    private var audioLifecycleTask: Task<Void, Never>?
+    private var audioObserverTokens: [NSObjectProtocol] = []
     private var currentItemID: String?
     private var currentMediaSourceID: String?
+
+    // MARK: - Audio interruption (iOS 27 lifecycle notifications)
+    // Locking the screen deactivates the app's audio session. mpv then logs
+    // audio errors that used to be shown as a permanent player error, and
+    // playback stayed paused after unlocking. iOS 27 model: audio session
+    // deactivation/resumption instead of begin/end interruption; adopt these
+    // per Apple "Handling audio interruptions".
+    private var audioInterrupted = false
+    private var resumeAfterInterruption = false
 
     func fail(_ message: String) {
         errorMessage = message
@@ -98,7 +110,7 @@ final class PlaybackController: ObservableObject {
 
     init() {
         player.logHandler = { [weak self] message in
-            guard let self else { return }
+            guard let self, !self.audioInterrupted else { return }
             if message.level == .error || message.level == .fatal {
                 self.errorMessage = "mpv: \(message.message)"
             }
@@ -119,6 +131,78 @@ final class PlaybackController: ObservableObject {
         startSubtitlePump()
         startEventPump()
         startInterpolationStatsPump()
+        startAudioLifecycleObservers()
+    }
+
+    // MARK: - Audio interruption handling
+
+    /// iOS 27 audio-session lifecycle. The system posts these on the main
+    /// queue; `@MainActor` keeps all state mutation on that actor.
+    private func startAudioLifecycleObservers() {
+        let session = AVAudioSession.sharedInstance()
+        let center = NotificationCenter.default
+        audioObserverTokens.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification,
+                           object: session, queue: .main) { [weak self] note in
+            guard let self else { return }
+            // Only a SYSTEM deactivation (screen lock, incoming call) is an
+            // interruption. An app-initiated deactivation is our own teardown.
+            guard let context = note.userInfo?[AVAudioSession.deactivationContextKey]
+                    as? AVAudioSession.DeactivationContext,
+                  context.source == .system else { return }
+            Task { @MainActor in self.handleAudioInterruptionBegan() }
+        })
+        audioObserverTokens.append(center.addObserver(forName: AVAudioSession.resumptionRecommendationNotification,
+                           object: session, queue: .main) { [weak self] note in
+            guard let self else { return }
+            guard let context = note.userInfo?[AVAudioSession.resumptionContextKey]
+                    as? AVAudioSession.ResumptionContext,
+                  context.recommendation == .shouldResume else { return }
+            Task { @MainActor in self.handleAudioInterruptionEnded() }
+        })
+        audioObserverTokens.append(center.addObserver(forName: AVAudioSession.didBecomeActiveNotification,
+                           object: session, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in self.handleAudioSessionActive() }
+        })
+    }
+
+    deinit {
+        for token in audioObserverTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    private func handleAudioInterruptionBegan() {
+        audioInterrupted = true
+        // Remember intent so lock/unlock does not leave the player paused.
+        resumeAfterInterruption = !player.isPaused
+        if resumeAfterInterruption { player.pause() }
+        isPaused = player.isPaused
+        // mpv logs audio-device errors while the session is inactive; those
+        // are transient and must not become a permanent error pill.
+        errorMessage = nil
+    }
+
+    private func handleAudioInterruptionEnded() {
+        guard audioInterrupted else { return }
+        audioInterrupted = false
+        errorMessage = nil
+        if resumeAfterInterruption {
+            resumeAfterInterruption = false
+            // MPVUI manages the AVAudioSession itself (mpv --manage-audio-session
+            // = true); re-activating here would fight it. Just resume playback.
+            player.play()
+            isPaused = false
+        }
+    }
+
+    /// Session active again after an interruption with no resume recommendation
+    /// (or a recommendation we declined). Clear transient errors and make sure
+    /// the interpolation bridge re-attaches to the (possibly replaced) renderer.
+    private func handleAudioSessionActive() {
+        guard !audioInterrupted else { return }
+        errorMessage = nil
+        attachFrameInterpolation()
     }
 
     /// Samples counters twice a second. Reading a snapshot only takes a short
@@ -366,7 +450,10 @@ final class PlaybackController: ObservableObject {
                 var text = "state=\(Self.stateLabel(state)) ready=\(player.isPlaybackReady)"
                 if let error = player.lastError ?? state.error {
                     text += " err=\(error.message)"
-                    errorMessage = error.message
+                    // During a system audio interruption (screen lock) mpv
+                    // reports device errors that are not actionable; showing
+                    // them produced a stuck error pill after unlocking.
+                    if !audioInterrupted { errorMessage = error.message }
                 }
                 // Only publish real changes: @Published fires on every assignment,
                 // and this pump runs twice a second. Re-publishing identical
