@@ -279,7 +279,10 @@ final class PlaybackController: ObservableObject {
         let session = self.session
         let finalTicks = Self.ticks(position)
 
-        SampleBufferInterpolationBridge.shared.invalidate()
+        // Ordered teardown: bypass + drop in-flight interpolation work BEFORE
+        // mpv detaches its display layer. A deferred VideoToolbox completion
+        // enqueueing to a renderer mid-detach was the close-time crash.
+        SampleBufferInterpolationBridge.shared.shutdown()
         player.stop()
 
         self.client = nil

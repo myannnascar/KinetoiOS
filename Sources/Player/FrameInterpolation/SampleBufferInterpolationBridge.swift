@@ -179,18 +179,44 @@ import UIKit
     }
 
     /// New source / seek / stop: old frames are dropped, never submitted.
+    ///
+    /// Synchronous by design. A seek makes mpv flush its renderer immediately;
+    /// an async generation bump used to let already-queued frames (and their
+    /// VideoToolbox completions) submit to a renderer mid-flush — the seek
+    /// crash. Returning only after the queue has reset guarantees the caller
+    /// can start the new timeline safely.
     func invalidate() {
-        queue.async { [weak self] in
-            guard let self else { return }
+        let newGeneration = queue.sync { () -> UInt64 in
             self.generation &+= 1
             self.resetFrameState(dropOnly: true)
             self.degradedUntil = nil
             self.consecutiveTimeouts = 0
             self.stats.setDegraded(false)
-            self.managerQueue.async {
-                self.manager.invalidate(generation: self.generation)
-            }
+            return self.generation
         }
+        // Barrier as well: a VideoToolbox completion already in flight must
+        // observe the new generation before the caller may seek/stop mpv.
+        // `invalidate()` is only called from PlaybackController (MainActor),
+        // and managerQueue is never the MainActor queue, so sync cannot
+        // deadlock.
+        managerQueue.sync { [weak self] in
+            self?.manager.invalidate(generation: newGeneration)
+        }
+    }
+
+    /// Ordered teardown used when the player view disappears or playback
+    /// stops. Bypass first (no new frame enters the pipeline), then drop every
+    /// queued frame and drain in-flight VideoToolbox work synchronously, then
+    /// let the caller stop/detach mpv. The class-level hook stays installed:
+    /// removing an IMP while mpv's VO thread may be inside it is undefined
+    /// behaviour.
+    @MainActor
+    func shutdown() {
+        stateLock.lock()
+        bypass = true
+        stateLock.unlock()
+        invalidate()
+        stats.setHookAttached(false)
     }
 
     private func resetFrameState(dropOnly: Bool) {
@@ -383,26 +409,41 @@ import UIKit
         }
     }
 
+    /// Resolves the unhooked IMP for a renderer. AVFoundation swaps private
+    /// renderer classes when the pixel format changes (8-bit vs 10-bit); a
+    /// renderer whose class was never hooked has no entry in `hooksByClass`,
+    /// and simply returning used to drop every one of its frames. For an
+    /// unhooked class the method implementation IS still the original.
+    private func originalIMP(for object: AnyObject) -> IMP? {
+        guard let originalClass: AnyClass = object_getClass(object) else { return nil }
+        stateLock.lock()
+        let hooked = hooksByClass[ObjectIdentifier(originalClass)]
+        stateLock.unlock()
+        if let hooked { return hooked }
+        return class_getInstanceMethod(originalClass, enqueueSelector)
+            .flatMap({ method_getImplementation($0) })
+    }
+
     /// Forwards a renderer that is not part of the interpolation set through
     /// its own class's original IMP. No counters are touched: these are OSD
     /// sample buffers, not video frames.
     private func callOriginalUntracked(object: AnyObject, buffer: AnyObject) {
-        guard let originalClass: AnyClass = object_getClass(object) else { return }
-        stateLock.lock()
-        let implementation = hooksByClass[ObjectIdentifier(originalClass)]
-        stateLock.unlock()
-        guard let implementation else { return }
+        guard let implementation = originalIMP(for: object) else { return }
         typealias Original = @convention(c) (AnyObject, Selector, AnyObject) -> Void
         unsafeBitCast(implementation, to: Original.self)(object, enqueueSelector, buffer)
     }
 
+    /// Low-level enqueue through the renderer's original IMP.
     private func emitDirect(_ buffer: AnyObject, renderer: AnyObject? = nil) {
-        stateLock.lock()
-        let target = renderer ?? trackedRenderers.compactMap(\.object).first
-        let implementation = target.flatMap { object_getClass($0) }
-            .flatMap { hooksByClass[ObjectIdentifier($0)] }
-        stateLock.unlock()
-        guard let implementation, let target else { return }
+        let target: AnyObject?
+        if let renderer {
+            target = renderer
+        } else {
+            stateLock.lock()
+            target = trackedRenderers.compactMap(\.object).first
+            stateLock.unlock()
+        }
+        guard let target, let implementation = originalIMP(for: target) else { return }
         typealias Original = @convention(c) (AnyObject, Selector, AnyObject) -> Void
         unsafeBitCast(implementation, to: Original.self)(
             target, enqueueSelector, buffer
