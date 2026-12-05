@@ -124,32 +124,26 @@ final class PlaybackController: ObservableObject {
         errorMessage = message
     }
 
-    /// VideoToolbox hardware decoding can fail transiently while the decoder
-    /// session is rebuilt after a screen lock. ffmpeg logs
-    /// "vt decoder cb: output image buffer is null: -12909" followed by
-    /// "hardware accelerator failed to decode picture" (-12909 =
-    /// kVTVideoDecoderNotAvailableNowErr). mpv falls back to software
-    /// decoding by default (`hwdec-software-fallback = 3`), so playback keeps
-    /// running. This is diagnostic noise, not a user-actionable error — never
-    /// promote it to the persistent red error pill.
-    private static func isTransientHardwareDecodeError(_ message: String) -> Bool {
-        let lowered = message.lowercased()
-        let markers = [
-            "hardware accelerator failed to decode picture",
-            "vt decoder cb",
-            "error while decoding frame (hardware decoding)",
-            "error submitting packet to decoder"
-        ]
-        return markers.contains { lowered.contains($0) }
-    }
-
     init() {
         player.logHandler = { [weak self] message in
             guard let self, !self.audioInterrupted else { return }
+            // All libavcodec video-decoder diagnostics carry mpv's
+            // "ffmpeg/video" log prefix (mpv common/av_log.c registers the
+            // decoder log as `mp_log_new("ffmpeg") -> "video"`; MPVUI uses the
+            // same prefix for its native diagnostics). A locked/unlocked
+            // screen invalidates the VideoToolbox session, producing a family
+            // of error strings there — "Failed to decode frame (invalid
+            // session, -12903)", "vt decoder cb: output image buffer is null:
+            // -12909", "hardware accelerator failed to decode picture" — for
+            // every hardware codec (h264/hevc/h265/vp9/av1 all funnel through
+            // ff_videotoolbox_common_end_frame). FFmpeg sets reconfig_needed
+            // and rebuilds the session, so playback continues. Filtering by
+            // prefix covers every error code and codec; real playback failures
+            // are a separate typed channel (lastError/state.error) shown by
+            // the status pump.
+            guard message.prefix != "ffmpeg/video" else { return }
             if message.level == .error || message.level == .fatal {
-                let text = message.message
-                guard !PlaybackController.isTransientHardwareDecodeError(text) else { return }
-                self.errorMessage = "mpv: \(text)"
+                self.errorMessage = "mpv: \(message.message)"
             }
         }
         // Text interception must be on before any source is loaded.
@@ -532,10 +526,10 @@ final class PlaybackController: ObservableObject {
                     // During a system audio interruption (screen lock) mpv
                     // reports device errors that are not actionable; showing
                     // them produced a stuck error pill after unlocking.
-                    if !audioInterrupted,
-                       !Self.isTransientHardwareDecodeError(error.message) {
-                        errorMessage = error.message
-                    }
+                    // `error` here is MPVPlayerError (END_FILE/load/playback
+                    // failures), never a libavcodec log line — decoder
+                    // diagnostics are filtered at the logHandler instead.
+                    if !audioInterrupted { errorMessage = error.message }
                 }
                 // Only publish real changes: @Published fires on every assignment,
                 // and this pump runs twice a second. Re-publishing identical
