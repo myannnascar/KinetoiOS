@@ -168,6 +168,14 @@ final class FrameInterpolationManager: @unchecked Sendable {
     }
 
     private let stateQueue = DispatchQueue(label: "app.kineto.fi.manager.state")
+    /// VTFrameProcessor.endSession() internally dispatch_sync's to a queue it
+    /// owns. A VideoToolbox completion handler runs on our `replyQueue` (the
+    /// managerQueue) and may still own it; calling endSession() synchronously
+    /// from that stack deadlocks with `dispatch_sync called on queue already
+    /// owned by current thread` (crash: EXC_BREAKPOINT/SIGTRAP). Session
+    /// teardown is therefore posted to this NEVER-reentrant queue and performed
+    /// only after the completion stack has unwound.
+    private let teardownQueue = DispatchQueue(label: "app.kineto.fi.manager.teardown")
     private let replyQueue: DispatchQueue
     private let stats: FrameInterpolationStats?
     private var processor: VTFrameProcessor?
@@ -192,11 +200,24 @@ final class FrameInterpolationManager: @unchecked Sendable {
 
     /// Invalidates a playback generation. Drops results produced for the old
     /// generation and tears down the session so no stale frame can be emitted.
+    /// Session teardown is asynchronous: calling `endSession()` from a
+    /// VideoToolbox completion stack deadlocks (see `teardownQueue`).
     func invalidate(generation: UInt64) {
         stateQueue.sync {
             activeGeneration = generation
-            if inFlightToken == nil {
-                endSessionLocked()
+        }
+        scheduleSessionTeardownIfIdle()
+    }
+
+    /// Posts session teardown to `teardownQueue` so it never runs inside a
+    /// VideoToolbox completion or a `stateQueue.sync` callout. The generation
+    /// and token checks inside make repeated/overlapping posts harmless.
+    private func scheduleSessionTeardownIfIdle() {
+        teardownQueue.async { [weak self] in
+            guard let self else { return }
+            self.stateQueue.sync {
+                guard self.inFlightToken == nil else { return }
+                self.endSessionLocked()
             }
         }
     }
@@ -312,14 +333,19 @@ final class FrameInterpolationManager: @unchecked Sendable {
     }
 
     private func finish(token: UInt64, generation: UInt64) {
+        var generationChanged = false
         stateQueue.sync {
             // An orphaned, late task must not clear a newer task's busy flag.
             if inFlightToken == token {
                 inFlightToken = nil
             }
-            if generation != activeGeneration {
-                endSessionLocked()
-            }
+            generationChanged = (generation != activeGeneration)
+        }
+        // CRASH FIX: this runs inside the VT completion handler. Calling
+        // endSession() here synchronously re-enters the queue VT still owns
+        // and traps with dispatch_sync-on-owned-queue. Post it instead.
+        if generationChanged {
+            scheduleSessionTeardownIfIdle()
         }
     }
 
@@ -329,7 +355,24 @@ final class FrameInterpolationManager: @unchecked Sendable {
         {
             return
         }
-        endSessionLocked()
+        // Retire the old processor off this stack instead of endSession() here:
+        // this method runs from `stateQueue.sync`, and endSession() re-enters a
+        // VideoToolbox-owned queue that may be finishing the previous frame —
+        // the exact dispatch_sync deadlock seen in the crash log. A new
+        // VTFrameProcessor instance is created below, so the old one can be
+        // released asynchronously without blocking this transition.
+        if processor != nil {
+            let retiring = processor
+            teardownQueue.async { retiring?.endSession() }
+        }
+        processor = nil
+        configuration = nil
+        destinationPool = nil
+        resolvedAttributes = [:]
+        destinationFormat = nil
+        configuredWidth = 0
+        configuredHeight = 0
+        configuredFormat = 0
         guard VTLowLatencyFrameInterpolationConfiguration.isSupported else {
             throw Failure.unsupported
         }
