@@ -242,15 +242,64 @@ final class PlaybackController: ObservableObject {
         isPaused = paused
     }
 
+    /// Monotonic token: a late seek completion must not restore interpolation
+    /// while a newer seek is still in flight or after the player was stopped.
+    private var seekToken: UInt64 = 0
+    /// True while `seekAndWait` is in flight. The end-of-file safety net must
+    /// not mistake a seek near the tail for a real end and auto-advance.
+    private var isSeeking = false
+
     /// Absolute seek (progress slider). Server progress pump uses the new position.
+    ///
+    /// With interpolation on, mpv flushes its renderer asynchronously *after*
+    /// seek returns. Frames in that window used to enter the 10-bit→8-bit
+    /// conversion and get enqueued to a renderer mid-flush — the seek crash.
+    /// Freeze the bridge, then use MPVUI's official `seekAndWait` (documented
+    /// to wait for playback restart and readiness) and restore only once the
+    /// new timeline is actually rendering.
     func seek(to seconds: Double) {
-        SampleBufferInterpolationBridge.shared.invalidate()
-        player.seek(to: .seconds(max(0, seconds)))
+        let target = max(0, seconds)
+        guard frameInterpolationEnabled else {
+            player.seek(to: .seconds(target))
+            return
+        }
+        seekToken &+= 1
+        let token = seekToken
+        isSeeking = true
+        SampleBufferInterpolationBridge.shared.freezeForSeek()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.player.seekAndWait(to: .seconds(target))
+            } catch {
+                // A newer seek, stop, or source replacement cancels the wait.
+            }
+            guard token == self.seekToken else { return }
+            self.isSeeking = false
+            SampleBufferInterpolationBridge.shared.unfreeze()
+        }
     }
 
     func skip(by seconds: Double) {
-        SampleBufferInterpolationBridge.shared.invalidate()
-        player.seek(by: .seconds(seconds))
+        guard frameInterpolationEnabled else {
+            player.seek(by: .seconds(seconds))
+            return
+        }
+        seekToken &+= 1
+        let token = seekToken
+        isSeeking = true
+        SampleBufferInterpolationBridge.shared.freezeForSeek()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.player.seekAndWait(by: .seconds(seconds))
+            } catch {
+                // Cancelled by a newer seek / stop.
+            }
+            guard token == self.seekToken else { return }
+            self.isSeeking = false
+            SampleBufferInterpolationBridge.shared.unfreeze()
+        }
     }
 
     func setVolume(_ value: Double) {
@@ -274,6 +323,10 @@ final class PlaybackController: ObservableObject {
     func stop() {
         progressTask?.cancel()
         progressTask = nil
+        // Invalidate any in-flight seek-and-unfreeze Task so it cannot restore
+        // interpolation after teardown.
+        seekToken &+= 1
+        isSeeking = false
 
         let client = self.client
         let session = self.session
@@ -425,7 +478,7 @@ final class PlaybackController: ObservableObject {
                 // Safety net for the end of a file: some containers stop at the
                 // last frame without mpv reporting `.ended`, which used to leave
                 // the player sitting there instead of moving on.
-                if !finished, duration > 1, position >= duration - 0.75 {
+                if !finished, !isSeeking, duration > 1, position >= duration - 0.75 {
                     finished = true
                 }
                 ticks += 1

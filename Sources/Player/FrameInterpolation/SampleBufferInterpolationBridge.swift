@@ -178,6 +178,31 @@ import UIKit
         }
     }
 
+    /// Seek freeze. mpv flushes its renderer asynchronously *after* `seek()`
+    /// returns; frames arriving in that window must not enter interpolation.
+    /// Bypass is synchronous (checked on mpv's VO thread under stateLock), so
+    /// from the instant this returns every intercepted sample passes straight
+    /// through the original IMP until `unfreeze()` is called.
+    @MainActor
+    func freezeForSeek() {
+        stateLock.lock()
+        bypass = true
+        stateLock.unlock()
+        invalidate()
+    }
+
+    /// Restores interpolation after a completed seek, but only if the user's
+    /// switch is still on and the player view is still mounted.
+    @MainActor
+    func unfreeze() {
+        guard isEnabled else { return }
+        stateLock.lock()
+        bypass = false
+        stateLock.unlock()
+        // A seek may replace the native renderer; re-scan and re-hook it.
+        installHook()
+    }
+
     /// New source / seek / stop: old frames are dropped, never submitted.
     ///
     /// Synchronous by design. A seek makes mpv flush its renderer immediately;
