@@ -23,6 +23,11 @@ final class PlaybackController: ObservableObject {
     /// Set from MPVUI's own event stream when the file reaches its end, so the
     /// UI can queue the next episode instead of sitting on a spinner.
     @Published private(set) var finished = false
+    /// True after a system audio interruption (screen lock, call): playback is
+    /// paused and waits for the user to tap Play. The UI shows the cover and
+    /// expanded controls instead of auto-resuming, which used to start audio
+    /// before the video surface was rebuilt (seconds of sound-only playback).
+    @Published private(set) var awaitingManualResume = false
     /// "硬解 · VideoToolbox" / "软解", reported by mpv instead of guessed.
     @Published private(set) var decoderLine: String?
     /// First frame is on screen. The player covers the black canvas with the
@@ -102,7 +107,6 @@ final class PlaybackController: ObservableObject {
     // deactivation/resumption instead of begin/end interruption; adopt these
     // per Apple "Handling audio interruptions".
     private var audioInterrupted = false
-    private var resumeAfterInterruption = false
 
     func fail(_ message: String) {
         errorMessage = message
@@ -174,10 +178,12 @@ final class PlaybackController: ObservableObject {
 
     private func handleAudioInterruptionBegan() {
         audioInterrupted = true
-        // Remember intent so lock/unlock does not leave the player paused.
-        resumeAfterInterruption = !player.isPaused
-        if resumeAfterInterruption { player.pause() }
-        isPaused = player.isPaused
+        // System interruption (lock/call): pause now and wait for an explicit
+        // Play tap. Auto-resuming used to start audio before mpv's video
+        // surface was rebuilt, producing seconds of sound with no picture.
+        player.pause()
+        isPaused = true
+        awaitingManualResume = true
         // mpv logs audio-device errors while the session is inactive; those
         // are transient and must not become a permanent error pill.
         errorMessage = nil
@@ -187,13 +193,9 @@ final class PlaybackController: ObservableObject {
         guard audioInterrupted else { return }
         audioInterrupted = false
         errorMessage = nil
-        if resumeAfterInterruption {
-            resumeAfterInterruption = false
-            // MPVUI manages the AVAudioSession itself (mpv --manage-audio-session
-            // = true); re-activating here would fight it. Just resume playback.
-            player.play()
-            isPaused = false
-        }
+        // Stay paused. The UI keeps showing the cover + Play button until the
+        // user explicitly resumes; do NOT call player.play() here — the video
+        // renderer may still be rebuilding and audio would lead the picture.
     }
 
     /// Session active again after an interruption with no resume recommendation
@@ -260,6 +262,7 @@ final class PlaybackController: ObservableObject {
         self.externalSubtitles = externalSubtitles
         errorMessage = nil
         finished = false
+        awaitingManualResume = false
         hasFrame = false
         decoderLine = nil
         // New source = new frame-interpolation generation. No old frame may
@@ -319,11 +322,14 @@ final class PlaybackController: ObservableObject {
     func togglePlayback() {
         player.togglePlayback()
         isPaused = player.isPaused
+        // An explicit Play tap ends the manual-resume wait.
+        if !isPaused { awaitingManualResume = false }
     }
 
     func setPaused(_ paused: Bool) {
         if paused { player.pause() } else { player.play() }
         isPaused = paused
+        if !paused { awaitingManualResume = false }
     }
 
     /// Monotonic token: a late seek completion must not restore interpolation

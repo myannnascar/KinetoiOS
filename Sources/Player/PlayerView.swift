@@ -104,7 +104,7 @@ struct PlayerView: View {
                     MPVVideoPlayer(player: controller.player)
                 }
 
-                if !surfaceReady || !controller.hasFrame {
+                if !surfaceReady || !controller.hasFrame || controller.awaitingManualResume {
                     coverLayer(size: size)
                         .transition(.opacity)
                 }
@@ -182,6 +182,16 @@ struct PlayerView: View {
         }
         .onChange(of: controller.finished) { _, done in
             if done { scheduleNextEpisode() }
+        }
+        .onChange(of: controller.awaitingManualResume) { _, waiting in
+            // After a system audio interruption the player is paused and the
+            // video surface may still be rebuilding. Keep the cover + full
+            // controls visible so the Play button is obvious; never auto-hide
+            // while waiting for that explicit tap.
+            if waiting {
+                hideTask?.cancel()
+                showControls = true
+            }
         }
         .onChange(of: surfaceReady) { _, ready in
             // The mpv sample-buffer renderer only exists after the surface is
