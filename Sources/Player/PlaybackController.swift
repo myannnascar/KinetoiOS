@@ -108,6 +108,7 @@ final class PlaybackController: ObservableObject {
         // Needed for the decoder figure shown in the status line.
         player.setDiagnosticsEnabled(true)
         frameInterpolationAvailable = FrameInterpolationManager.isSupported()
+        SampleBufferInterpolationBridge.shared.bind(player: player)
         let requested = UserDefaults.standard.bool(forKey: Self.frameInterpolationDefaultsKey)
             && frameInterpolationAvailable
         frameInterpolationEnabled = requested

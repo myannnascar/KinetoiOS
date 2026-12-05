@@ -77,6 +77,11 @@ import UIKit
     private var hookedClass: AnyClass?
     private var originalIMP: IMP?
     private let enqueueSelector = NSSelectorFromString("enqueueSampleBuffer:")
+    /// The exact player whose active surface must be hooked. MPVUI keeps
+    /// multiple MPVPlatformVideoPlayer surfaces per player, and only the
+    /// active one receives frames; hooking the first view found can produce a
+    /// permanently silent bridge (input 0 / submission 0).
+    private weak var expectedPlayer: MPVPlayer?
 
     // All below are mutated only on `queue`.
     private var generation: UInt64 = 1
@@ -104,6 +109,11 @@ import UIKit
 
     /// Called when the mpv surface becomes ready, and retried for a few
     /// seconds because MPVUI inserts its sample-buffer layers lazily.
+    @MainActor
+    func bind(player: MPVPlayer) {
+        expectedPlayer = player
+    }
+
     @MainActor
     func attachIfNeeded() {
         guard isEnabled else { return }
@@ -206,7 +216,7 @@ import UIKit
 
     @MainActor
     private func installHook() {
-        guard let layer = Self.videoDisplayLayer() else {
+        guard let layer = Self.videoDisplayLayer(for: expectedPlayer) else {
             stats.setHookAttached(false)
             return
         }
@@ -263,29 +273,49 @@ import UIKit
         stats.setHookAttached(false)
     }
 
-    private static func videoDisplayLayer() -> AVSampleBufferDisplayLayer? {
+    /// Finds the video layer of the surface owned by `player`, not merely the
+    /// first surface in the window. MPVUI's registry can leave a previous
+    /// MPVPlatformVideoPlayer mounted while the current one is active, and the
+    /// stale renderer never receives video samples.
+    private static func videoDisplayLayer(
+        for player: MPVPlayer?
+    ) -> AVSampleBufferDisplayLayer? {
         let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-        let window = scenes.flatMap { $0.windows }
-            .first { $0.isKeyWindow } ?? scenes.first?.keyWindow
-        guard let window else { return nil }
+        let windows = scenes.flatMap { $0.windows }
+        guard !windows.isEmpty else { return nil }
 
-        func search(_ view: UIView) -> AVSampleBufferDisplayLayer? {
-            if view is MPVPlatformVideoPlayer,
-               let sublayers = view.layer.sublayers
-            {
-                for layer in sublayers {
-                    if let display = layer as? AVSampleBufferDisplayLayer {
-                        return display
-                    }
+        func videoLayer(in surface: MPVPlatformVideoPlayer) -> AVSampleBufferDisplayLayer? {
+            guard let sublayers = surface.layer.sublayers else { return nil }
+            for layer in sublayers {
+                if let display = layer as? AVSampleBufferDisplayLayer {
+                    return display
                 }
+            }
+            return nil
+        }
+
+        func search(_ view: UIView) -> (surface: MPVPlatformVideoPlayer, layer: AVSampleBufferDisplayLayer)? {
+            if let surface = view as? MPVPlatformVideoPlayer,
+               let layer = videoLayer(in: surface)
+            {
+                return (surface, layer)
             }
             for child in view.subviews {
                 if let found = search(child) { return found }
             }
             return nil
         }
-        return search(window)
+
+        var fallback: AVSampleBufferDisplayLayer?
+        for window in windows {
+            guard let found = search(window) else { continue }
+            if let player, found.surface.player === player {
+                return found.layer
+            }
+            if fallback == nil { fallback = found.layer }
+        }
+        return fallback
     }
 
     // MARK: - Interception
