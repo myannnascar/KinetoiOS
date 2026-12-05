@@ -277,6 +277,7 @@ import UIKit
     /// first surface in the window. MPVUI's registry can leave a previous
     /// MPVPlatformVideoPlayer mounted while the current one is active, and the
     /// stale renderer never receives video samples.
+    @MainActor
     private static func videoDisplayLayer(
         for player: MPVPlayer?
     ) -> AVSampleBufferDisplayLayer? {
