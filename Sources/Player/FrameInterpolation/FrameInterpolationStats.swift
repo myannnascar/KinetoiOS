@@ -8,6 +8,7 @@ final class FrameInterpolationStats {
 
     struct Snapshot: Equatable, Sendable {
         let enabled: Bool
+        let hookAttached: Bool
         let degraded: Bool
         let inputFPS: Double
         let interpolatedFPS: Double
@@ -55,6 +56,7 @@ final class FrameInterpolationStats {
     private var failures = 0
     private var currentQueueDepth = 0
     private var isEnabled = false
+    private var isHookAttached = false
     private var isDegraded = false
 
     // Diagnostic observations
@@ -190,6 +192,12 @@ final class FrameInterpolationStats {
         case process, busy, wrap, stale, sampleBuffer
     }
 
+    func setHookAttached(_ value: Bool) {
+        lock.lock()
+        isHookAttached = value
+        lock.unlock()
+    }
+
     func setQueueDepth(_ depth: Int) {
         lock.lock()
         currentQueueDepth = depth
@@ -198,9 +206,10 @@ final class FrameInterpolationStats {
 
     func setEnabled(_ value: Bool) {
         lock.lock()
-        isEnabled = value
-        if !value {
-            droppedFrames = 0
+            isEnabled = value
+            if !value {
+                isHookAttached = false
+                droppedFrames = 0
             timeouts = 0
             failures = 0
             currentQueueDepth = 0
@@ -244,6 +253,7 @@ final class FrameInterpolationStats {
         }
         return Snapshot(
             enabled: isEnabled,
+            hookAttached: isHookAttached,
             degraded: isDegraded,
             inputFPS: Double(input),
             interpolatedFPS: Double(interpolated),

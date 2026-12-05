@@ -152,9 +152,10 @@ final class PlaybackController: ObservableObject {
     }
 
     /// PlayerView teardown only (not called by auto-advance): leaves the saved
-    /// preference intact but removes the runtime hook from the dying surface.
+    /// preference and the runtime hook intact, and just suspends processing.
+    /// A later attach restores it without requiring the user to toggle again.
     func teardownFrameInterpolation() {
-        SampleBufferInterpolationBridge.shared.setEnabled(false)
+        SampleBufferInterpolationBridge.shared.suspendForTeardown()
     }
 
     // MARK: - Playback
@@ -179,6 +180,9 @@ final class PlaybackController: ObservableObject {
         // New source = new frame-interpolation generation. No old frame may
         // survive into this playback period.
         SampleBufferInterpolationBridge.shared.invalidate()
+        // A new source can replace the native sample-buffer renderer. Re-attach
+        // now and keep retrying briefly until MPVUI inserts its video layer.
+        SampleBufferInterpolationBridge.shared.attachIfNeeded()
 
         player.load(url, playAutomatically: true, startTime: .seconds(max(0, startSeconds)))
         isPaused = false

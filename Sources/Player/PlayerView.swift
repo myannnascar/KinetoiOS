@@ -401,6 +401,11 @@ struct PlayerView: View {
                                 .lineLimit(1)
                             Text("VT \(stats.lastVTError) · 迟到 \(stats.lateCompletionCount) · busy \(stats.busyCount) · 包装 \(stats.wrapFailureCount) · 过期 \(stats.staleCount)")
                                 .lineLimit(1)
+                            if !stats.hookAttached {
+                                Text("桥接未挂载 · 等待视频显示层")
+                                    .foregroundStyle(.orange.opacity(0.85))
+                                    .lineLimit(1)
+                            }
                             if stats.degraded {
                                 Text("性能不足 · 已临时降级，普通播放优先")
                                     .foregroundStyle(.orange.opacity(0.85))

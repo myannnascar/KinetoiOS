@@ -102,10 +102,36 @@ import UIKit
 
     // MARK: - Lifecycle (main actor)
 
+    /// Called when the mpv surface becomes ready, and retried for a few
+    /// seconds because MPVUI inserts its sample-buffer layers lazily.
     @MainActor
     func attachIfNeeded() {
         guard isEnabled else { return }
+        stateLock.lock()
+        bypass = false
+        stateLock.unlock()
         installHook()
+        scheduleAttachmentRetries()
+    }
+
+    /// Player-view teardown must not turn off the user's saved preference.
+    /// Sending frames through the original IMP is enough while the view is
+    /// gone; the next attach call restores interpolation.
+    @MainActor
+    func suspendForTeardown() {
+        stateLock.lock()
+        bypass = true
+        stateLock.unlock()
+    }
+
+    @MainActor
+    private func scheduleAttachmentRetries() {
+        for delay in [0.1, 0.5, 1.5, 3.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.isEnabled else { return }
+                self.installHook()
+            }
+        }
     }
 
     @MainActor
@@ -180,12 +206,18 @@ import UIKit
 
     @MainActor
     private func installHook() {
-        guard let layer = Self.videoDisplayLayer() else { return }
+        guard let layer = Self.videoDisplayLayer() else {
+            stats.setHookAttached(false)
+            return
+        }
         let renderer = layer.sampleBufferRenderer as AnyObject
         stateLock.lock()
         let alreadyHooked = hookedRenderer?.object === renderer && originalIMP != nil
         stateLock.unlock()
-        if alreadyHooked { return }
+        if alreadyHooked {
+            stats.setHookAttached(true)
+            return
+        }
         removeHook()
 
         guard let originalClass: AnyClass = object_getClass(renderer),
@@ -213,6 +245,7 @@ import UIKit
         hookedClass = originalClass
         originalIMP = implementation
         stateLock.unlock()
+        stats.setHookAttached(true)
     }
 
     @MainActor
@@ -227,6 +260,7 @@ import UIKit
         if let renderer, let originalClass {
             object_setClass(renderer, originalClass)
         }
+        stats.setHookAttached(false)
     }
 
     private static func videoDisplayLayer() -> AVSampleBufferDisplayLayer? {
