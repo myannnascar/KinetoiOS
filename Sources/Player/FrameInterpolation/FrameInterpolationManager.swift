@@ -113,13 +113,31 @@ final class FrameInterpolationManager: @unchecked Sendable {
     /// 8-bit 420v/f and 10-bit x420/xf20 are accepted only when the current
     /// device reports them for this exact resolution. HDR/HLG/DV still use the
     /// untouched MPV output path to preserve their metadata.
+    /// Format that can actually be sent to VTFrameProcessor: either the
+    /// source format itself, or the official 8-bit conversion target when the
+    /// device only reports 420v/420f support for this resolution.
+    static func workingFormat(for pixelBuffer: CVPixelBuffer) -> OSType? {
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        let supported = supportedFormats(
+            width: CVPixelBufferGetWidth(pixelBuffer),
+            height: CVPixelBufferGetHeight(pixelBuffer)
+        )
+        if supported.contains(format) { return format }
+        if let target = PixelBufferConverter.targetFormat(for: format),
+           supported.contains(target)
+        {
+            return target
+        }
+        return nil
+    }
+
     static func isEligible(pixelBuffer: CVPixelBuffer) -> Bool {
         let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0, width <= 1920, height <= 1080 else { return false }
         guard isSupported(width: width, height: height) else { return false }
-        guard supportedFormats(width: width, height: height).contains(format) else { return false }
+        guard workingFormat(for: pixelBuffer) != nil else { return false }
         if isHighDynamicRange(pixelBuffer) { return false }
         // Preserve Dolby Vision RPU metadata: never route those frames through
         // VideoToolbox interpolation, which would invalidate the side data.

@@ -27,6 +27,8 @@ final class FrameInterpolationStats {
         let observedFormat: String
         let supportedFormats: String
         let enqueueEvents: Int
+        let conversionCount: Int
+        let averageConversionMs: Double
         let frameIntervalMs: Double
         let destinationInfo: String
         let lastVTError: String
@@ -68,6 +70,8 @@ final class FrameInterpolationStats {
     private var observedFormat = "—"
     private var supportedFormats = "—"
     private var enqueueEvents = 0
+    private var conversionCount = 0
+    private var conversionSumMs: Double = 0
     private var frameIntervalMs: Double = 0
     private var destinationInfo = "—"
     private var lastVTError = "—"
@@ -129,6 +133,14 @@ final class FrameInterpolationStats {
     func recordEnqueue() {
         lock.lock()
         enqueueEvents += 1
+        lock.unlock()
+    }
+
+    func recordConversion(milliseconds: Double) {
+        guard milliseconds.isFinite, milliseconds >= 0 else { return }
+        lock.lock()
+        conversionCount += 1
+        conversionSumMs += milliseconds
         lock.unlock()
     }
 
@@ -244,6 +256,8 @@ final class FrameInterpolationStats {
             cmsFailureCount = 0
             processFailureCount = 0
             lateCompletionCount = 0
+            conversionCount = 0
+            conversionSumMs = 0
             buckets = [Bucket](repeating: Bucket(), count: Self.bucketCount)
         }
         lock.unlock()
@@ -293,6 +307,8 @@ final class FrameInterpolationStats {
             observedFormat: observedFormat,
             supportedFormats: supportedFormats,
             enqueueEvents: enqueueEvents,
+            conversionCount: conversionCount,
+            averageConversionMs: conversionCount > 0 ? conversionSumMs / Double(conversionCount) : 0,
             frameIntervalMs: frameIntervalMs,
             destinationInfo: destinationInfo,
             lastVTError: lastVTError,

@@ -343,20 +343,39 @@ import UIKit
         }
         guard !passthrough,
               let pixelBuffer = CMSampleBufferGetImageBuffer(sample),
-              FrameInterpolationManager.isEligible(pixelBuffer: pixelBuffer)
+              let targetFormat = FrameInterpolationManager.workingFormat(for: pixelBuffer)
         else {
             emitDirect(buffer, renderer: object)
             return
         }
+        // Conversion must not run on mpv's video thread. It is scheduled on
+        // the same serial routing queue as pairing, preserving frame order.
         queue.async { [weak self] in
             guard let self else { return }
+            let sourceFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+            let analysisBuffer: CVPixelBuffer
+            if sourceFormat == targetFormat {
+                analysisBuffer = pixelBuffer
+            } else {
+                let started = Date()
+                guard let converted = PixelBufferConverter.convert(
+                    pixelBuffer, to: targetFormat
+                ) else {
+                    self.emitDirect(buffer, renderer: object)
+                    return
+                }
+                self.stats.recordConversion(
+                    milliseconds: Date().timeIntervalSince(started) * 1000
+                )
+                analysisBuffer = converted
+            }
             // Stamp the generation on the serial queue so a seek racing with
             // this callback cannot leave a frame tagged with the old timeline.
             self.handle(
                 Frame(
                     sample: buffer,
                     renderer: object,
-                    pixelBuffer: pixelBuffer,
+                    pixelBuffer: analysisBuffer,
                     pts: CMSampleBufferGetPresentationTimeStamp(sample),
                     generation: self.generation
                 )

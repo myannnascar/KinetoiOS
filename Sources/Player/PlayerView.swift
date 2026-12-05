@@ -400,7 +400,7 @@ struct PlayerView: View {
                             if stats.observedFormat != "—" {
                                 Text("实测帧 \(stats.observedFormat) · enqueue \(stats.enqueueEvents)")
                                     .lineLimit(1)
-                                Text("VT支持 \(stats.supportedFormats)")
+                                Text("VT支持 \(stats.supportedFormats) · 转换 \(stats.conversionCount) 帧 均 \(String(format: "%.1f", stats.averageConversionMs))ms")
                                     .lineLimit(1)
                             }
                             Text("目标 \(stats.destinationInfo) · CMS状态 \(stats.cmsSampleStatus)")
