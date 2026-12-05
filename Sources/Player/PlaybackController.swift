@@ -124,11 +124,32 @@ final class PlaybackController: ObservableObject {
         errorMessage = message
     }
 
+    /// VideoToolbox hardware decoding can fail transiently while the decoder
+    /// session is rebuilt after a screen lock. ffmpeg logs
+    /// "vt decoder cb: output image buffer is null: -12909" followed by
+    /// "hardware accelerator failed to decode picture" (-12909 =
+    /// kVTVideoDecoderNotAvailableNowErr). mpv falls back to software
+    /// decoding by default (`hwdec-software-fallback = 3`), so playback keeps
+    /// running. This is diagnostic noise, not a user-actionable error — never
+    /// promote it to the persistent red error pill.
+    private static func isTransientHardwareDecodeError(_ message: String) -> Bool {
+        let lowered = message.lowercased()
+        let markers = [
+            "hardware accelerator failed to decode picture",
+            "vt decoder cb",
+            "error while decoding frame (hardware decoding)",
+            "error submitting packet to decoder"
+        ]
+        return markers.contains { lowered.contains($0) }
+    }
+
     init() {
         player.logHandler = { [weak self] message in
             guard let self, !self.audioInterrupted else { return }
             if message.level == .error || message.level == .fatal {
-                self.errorMessage = "mpv: \(message.message)"
+                let text = message.message
+                guard !PlaybackController.isTransientHardwareDecodeError(text) else { return }
+                self.errorMessage = "mpv: \(text)"
             }
         }
         // Text interception must be on before any source is loaded.
@@ -511,7 +532,10 @@ final class PlaybackController: ObservableObject {
                     // During a system audio interruption (screen lock) mpv
                     // reports device errors that are not actionable; showing
                     // them produced a stuck error pill after unlocking.
-                    if !audioInterrupted { errorMessage = error.message }
+                    if !audioInterrupted,
+                       !Self.isTransientHardwareDecodeError(error.message) {
+                        errorMessage = error.message
+                    }
                 }
                 // Only publish real changes: @Published fires on every assignment,
                 // and this pump runs twice a second. Re-publishing identical
