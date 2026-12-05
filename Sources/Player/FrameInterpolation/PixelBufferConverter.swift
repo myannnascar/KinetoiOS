@@ -22,15 +22,12 @@ enum PixelBufferConverter {
     }
 
     static func convert(_ source: CVPixelBuffer, to format: OSType) -> CVPixelBuffer? {
-        // MPVUI's native VO hands hardware-decoded frames with zero-copy
-        // passthrough: the CVPixelBuffer is owned by mpv's decoder pool and is
-        // NOT retained for us (official patch 0005-avfoundation-native-video:
-        // `pixbuf = (CVPixelBufferRef)mpi->planes[3]`). A seek can recycle that
-        // buffer while our routing queue is converting it. Retain for the
-        // duration of this function so base-address reads stay valid.
-        CVPixelBufferRetain(source)
-        defer { CVPixelBufferRelease(source) }
-
+        // `source` is a Swift-managed CVPixelBuffer parameter: ARC keeps it
+        // alive for this entire function (Swift 6 disallows explicit
+        // CVPixelBufferRetain/Release — Core Foundation objects are
+        // automatically memory managed). The freeze-for-seek gate in the
+        // bridge is what prevents a seek from recycling mpv's zero-copy
+        // frame while this conversion runs.
         guard targetFormat(for: CVPixelBufferGetPixelFormatType(source)) == format,
               CVPixelBufferGetPlaneCount(source) >= 2,
               let destination = makeBuffer(
