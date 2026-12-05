@@ -73,7 +73,10 @@ import UIKit
     /// enqueueSampleBuffer: is undefined behaviour and caused the intermittent
     /// crash observed when switching the feature off.
     private var bypass = true
-    private var hookedRenderer: WeakRenderer?
+    /// Every video renderer belonging to the expected player. The set is
+    /// refreshed on each attach so a renderer replaced by AVFoundation cannot
+    /// bypass interception.
+    private var trackedRenderers: [WeakRenderer] = []
     private var hookedClass: AnyClass?
     private var originalIMP: IMP?
     private let enqueueSelector = NSSelectorFromString("enqueueSampleBuffer:")
@@ -216,60 +219,61 @@ import UIKit
 
     @MainActor
     private func installHook() {
-        guard let layer = Self.videoDisplayLayer(for: expectedPlayer) else {
+        let layers = Self.videoDisplayLayers(for: expectedPlayer)
+        guard !layers.isEmpty else {
+            stateLock.lock()
+            trackedRenderers = []
+            originalIMP = nil
+            hookedClass = nil
+            stateLock.unlock()
             stats.setHookAttached(false)
             return
         }
-        let renderer = layer.sampleBufferRenderer as AnyObject
+        let renderers = layers.map { $0.sampleBufferRenderer as AnyObject }
         stateLock.lock()
-        let alreadyHooked = hookedRenderer?.object === renderer && originalIMP != nil
+        trackedRenderers = renderers.map(WeakRenderer.init)
         stateLock.unlock()
-        if alreadyHooked {
-            stats.setHookAttached(true)
-            return
-        }
-        removeHook()
 
-        guard let originalClass: AnyClass = object_getClass(renderer),
+        guard let renderer = renderers.first,
+              let originalClass: AnyClass = object_getClass(renderer),
               let implementation = class_getMethodImplementation(
                   originalClass, enqueueSelector
               )
         else { return }
 
-        let name = "KinetoFrameInterpolation_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-        guard let subclass = objc_allocateClassPair(originalClass, name, 0) else { return }
-        let block: @convention(block) (AnyObject, AnyObject) -> Void = { [weak self] object, buffer in
-            guard let self else { return }
-            self.intercept(object: object, buffer: buffer)
-        }
-        let implementationBlock = imp_implementationWithBlock(block)
-        class_addMethod(
-            subclass, enqueueSelector, implementationBlock,
-            ("v@:@" as NSString).utf8String
-        )
-        objc_registerClassPair(subclass)
-        object_setClass(renderer, subclass)
-
+        // Change the method on the renderer's class instead of the instance's
+        // isa. AVFoundation may replace its renderer object for 10-bit frames;
+        // a class-level hook still observes the new instance, and `intercept`
+        // filters by the tracked renderer set.
         stateLock.lock()
-        hookedRenderer = WeakRenderer(renderer)
-        hookedClass = originalClass
-        originalIMP = implementation
+        let alreadyHooked = hookedClass === originalClass && originalIMP != nil
         stateLock.unlock()
+        if !alreadyHooked {
+            let block: @convention(block) (AnyObject, AnyObject) -> Void = { [weak self] object, buffer in
+                guard let self else { return }
+                self.intercept(object: object, buffer: buffer)
+            }
+            let implementationBlock = imp_implementationWithBlock(block)
+            class_replaceMethod(
+                originalClass, enqueueSelector, implementationBlock,
+                ("v@:@" as NSString).utf8String
+            )
+            stateLock.lock()
+            hookedClass = originalClass
+            originalIMP = implementation
+            stateLock.unlock()
+        }
         stats.setHookAttached(true)
     }
 
+    /// Kept for API symmetry; the class-level hook is intentionally never
+    /// removed during playback because restoring an IMP while mpv is inside
+    /// enqueueSampleBuffer: is unsafe. The bypass flag disables processing.
     @MainActor
     private func removeHook() {
         stateLock.lock()
-        let renderer = hookedRenderer?.object
-        let originalClass: AnyClass? = hookedClass
-        hookedRenderer = nil
-        hookedClass = nil
-        originalIMP = nil
+        trackedRenderers = []
         stateLock.unlock()
-        if let renderer, let originalClass {
-            object_setClass(renderer, originalClass)
-        }
         stats.setHookAttached(false)
     }
 
@@ -278,45 +282,41 @@ import UIKit
     /// MPVPlatformVideoPlayer mounted while the current one is active, and the
     /// stale renderer never receives video samples.
     @MainActor
-    private static func videoDisplayLayer(
+    private static func videoDisplayLayers(
         for player: MPVPlayer?
-    ) -> AVSampleBufferDisplayLayer? {
+    ) -> [AVSampleBufferDisplayLayer] {
         let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
         let windows = scenes.flatMap { $0.windows }
-        guard !windows.isEmpty else { return nil }
+        guard !windows.isEmpty else { return [] }
 
-        func videoLayer(in surface: MPVPlatformVideoPlayer) -> AVSampleBufferDisplayLayer? {
-            guard let sublayers = surface.layer.sublayers else { return nil }
-            for layer in sublayers {
-                if let display = layer as? AVSampleBufferDisplayLayer {
-                    return display
-                }
-            }
-            return nil
+        func videoLayers(in surface: MPVPlatformVideoPlayer) -> [AVSampleBufferDisplayLayer] {
+            (surface.layer.sublayers ?? []).compactMap { $0 as? AVSampleBufferDisplayLayer }
         }
 
-        func search(_ view: UIView) -> (surface: MPVPlatformVideoPlayer, layer: AVSampleBufferDisplayLayer)? {
-            if let surface = view as? MPVPlatformVideoPlayer,
-               let layer = videoLayer(in: surface)
-            {
-                return (surface, layer)
+        func search(_ view: UIView) -> [(surface: MPVPlatformVideoPlayer, layer: AVSampleBufferDisplayLayer)] {
+            var result: [(surface: MPVPlatformVideoPlayer, layer: AVSampleBufferDisplayLayer)] = []
+            if let surface = view as? MPVPlatformVideoPlayer {
+                result += videoLayers(in: surface).map { (surface, $0) }
             }
             for child in view.subviews {
-                if let found = search(child) { return found }
+                result += search(child)
             }
-            return nil
+            return result
         }
 
-        var fallback: AVSampleBufferDisplayLayer?
+        var matched: [AVSampleBufferDisplayLayer] = []
+        var fallback: [AVSampleBufferDisplayLayer] = []
         for window in windows {
-            guard let found = search(window) else { continue }
-            if let player, found.surface.player === player {
-                return found.layer
+            for found in search(window) {
+                if let player, found.surface.player === player {
+                    matched.append(found.layer)
+                } else {
+                    fallback.append(found.layer)
+                }
             }
-            if fallback == nil { fallback = found.layer }
         }
-        return fallback
+        return matched.isEmpty ? fallback : matched
     }
 
     // MARK: - Interception
@@ -324,10 +324,24 @@ import UIKit
     private func intercept(object: AnyObject, buffer: AnyObject) {
         // mpv's video output thread. Eligibility uses cached capability and
         // cheap attachment lookup only; ineligible frames never enter a queue.
+        stateLock.lock()
+        let isVideoRenderer = trackedRenderers.contains { $0.object === object }
+        stateLock.unlock()
+        guard isVideoRenderer else {
+            // The class-level hook also observes OSD/subtitle renderers.
+            callOriginalUntracked(object: object, buffer: buffer)
+            return
+        }
         let sample = buffer as! CMSampleBuffer
         stateLock.lock()
         let passthrough = bypass || !enabled
         stateLock.unlock()
+        if let observed = CMSampleBufferGetImageBuffer(sample) {
+            stats.recordObserved(
+                size: "\(CVPixelBufferGetWidth(observed))×\(CVPixelBufferGetHeight(observed))",
+                format: CVPixelBufferGetPixelFormatType(observed)
+            )
+        }
         guard !passthrough,
               let pixelBuffer = CMSampleBufferGetImageBuffer(sample),
               FrameInterpolationManager.isEligible(pixelBuffer: pixelBuffer)
@@ -351,10 +365,22 @@ import UIKit
         }
     }
 
+    /// Forwards a renderer that is not part of the interpolation set through
+    /// its own class's original IMP. No counters are touched: these are OSD
+    /// sample buffers, not video frames.
+    private func callOriginalUntracked(object: AnyObject, buffer: AnyObject) {
+        guard let originalClass: AnyClass = object_getClass(object),
+              let method = class_getInstanceMethod(originalClass, enqueueSelector)
+        else { return }
+        let implementation = method_getImplementation(method)
+        typealias Original = @convention(c) (AnyObject, Selector, AnyObject) -> Void
+        unsafeBitCast(implementation, to: Original.self)(object, enqueueSelector, buffer)
+    }
+
     private func emitDirect(_ buffer: AnyObject, renderer: AnyObject? = nil) {
         stateLock.lock()
         let implementation = originalIMP
-        let target = renderer ?? hookedRenderer?.object
+        let target = renderer ?? trackedRenderers.compactMap(\.object).first
         stateLock.unlock()
         guard let implementation, let target else { return }
         typealias Original = @convention(c) (AnyObject, Selector, AnyObject) -> Void

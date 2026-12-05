@@ -397,6 +397,10 @@ struct PlayerView: View {
                             .lineLimit(1)
                             Text("输入 \(stats.inputSize) · \(stats.inputFormat) · 间隔 \(String(format: "%.1f", stats.frameIntervalMs))ms")
                                 .lineLimit(1)
+                            if stats.observedFormat != "—" {
+                                Text("实测帧 \(stats.observedFormat)")
+                                    .lineLimit(1)
+                            }
                             Text("目标 \(stats.destinationInfo) · CMS状态 \(stats.cmsSampleStatus)")
                                 .lineLimit(1)
                             Text("VT \(stats.lastVTError) · 迟到 \(stats.lateCompletionCount) · busy \(stats.busyCount) · 包装 \(stats.wrapFailureCount) · 过期 \(stats.staleCount)")

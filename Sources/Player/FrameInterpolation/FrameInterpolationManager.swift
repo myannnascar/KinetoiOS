@@ -38,6 +38,36 @@ final class FrameInterpolationManager: @unchecked Sendable {
         return (true, dimension, pixels)
     }()
 
+    /// Official per-configuration format list. Cached by resolution so the
+    /// per-frame eligibility check never constructs a VideoToolbox object.
+    private static let formatLock = NSLock()
+    private static var formatCache: [String: [OSType]] = [:]
+
+    private static func supportedFormats(width: Int, height: Int) -> [OSType] {
+        let key = "\(width)x\(height)"
+        formatLock.lock()
+        if let cached = formatCache[key] {
+            formatLock.unlock()
+            return cached
+        }
+        formatLock.unlock()
+        let formats = VTLowLatencyFrameInterpolationConfiguration(
+            frameWidth: width, frameHeight: height, numberOfInterpolatedFrames: 1
+        )?.supportedPixelFormats ?? []
+        formatLock.lock()
+        formatCache[key] = formats
+        formatLock.unlock()
+        return formats
+    }
+
+    private static func isHighDynamicRange(_ pixelBuffer: CVPixelBuffer) -> Bool {
+        guard let transfer = CVBufferCopyAttachment(
+            pixelBuffer, kCVImageBufferTransferFunctionKey, nil
+        ) as? String else { return false }
+        return transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+            || transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
+    }
+
     enum Failure: LocalizedError {
         case unsupported
         case configurationFailed(width: Int, height: Int)
@@ -79,22 +109,24 @@ final class FrameInterpolationManager: @unchecked Sendable {
             && width <= 1920 && height <= 1080
     }
 
-    /// Ring-fenced first-version eligibility. Anything outside this set uses
-    /// the untouched MPV output path: HDR/HLG/DV, 4K, unknown pixel formats.
+    /// Eligibility follows the official per-configuration pixel-format list.
+    /// 8-bit 420v/f and 10-bit x420/xf20 are accepted only when the current
+    /// device reports them for this exact resolution. HDR/HLG/DV still use the
+    /// untouched MPV output path to preserve their metadata.
     static func isEligible(pixelBuffer: CVPixelBuffer) -> Bool {
         let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
-        guard format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        else { return false }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0, width <= 1920, height <= 1080 else { return false }
+        guard isSupported(width: width, height: height) else { return false }
+        guard supportedFormats(width: width, height: height).contains(format) else { return false }
+        if isHighDynamicRange(pixelBuffer) { return false }
         // Preserve Dolby Vision RPU metadata: never route those frames through
         // VideoToolbox interpolation, which would invalidate the side data.
         if CVBufferCopyAttachment(pixelBuffer, "DolbyVisionRPUData" as CFString, nil) != nil {
             return false
         }
-        return isSupported(width: width, height: height)
+        return true
     }
 
     /// Exact integer-tick midpoint. Avoids the -0.833 ms quantization error of
@@ -130,6 +162,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
     private var destinationFormat: OSType?
     private var configuredWidth = 0
     private var configuredHeight = 0
+    private var configuredFormat: OSType = 0
     private var activeGeneration: UInt64 = 0
     private var inFlightToken: UInt64?
     private var nextToken: UInt64 = 0
@@ -173,8 +206,9 @@ final class FrameInterpolationManager: @unchecked Sendable {
                 }
                 let width = CVPixelBufferGetWidth(source.pixelBuffer)
                 let height = CVPixelBufferGetHeight(source.pixelBuffer)
+                let sourceFormat = CVPixelBufferGetPixelFormatType(source.pixelBuffer)
                 do {
-                    try prepareLocked(width: width, height: height)
+                    try prepareLocked(width: width, height: height, sourceFormat: sourceFormat)
                 } catch {
                     return .failure(error)
                 }
@@ -271,8 +305,10 @@ final class FrameInterpolationManager: @unchecked Sendable {
         }
     }
 
-    private func prepareLocked(width: Int, height: Int) throws {
-        if processor != nil, configuredWidth == width, configuredHeight == height {
+    private func prepareLocked(width: Int, height: Int, sourceFormat: OSType) throws {
+        if processor != nil, configuredWidth == width, configuredHeight == height,
+           configuredFormat == sourceFormat
+        {
             return
         }
         endSessionLocked()
@@ -284,9 +320,12 @@ final class FrameInterpolationManager: @unchecked Sendable {
         ) else {
             throw Failure.configurationFailed(width: width, height: height)
         }
-        guard let format = newConfiguration.supportedPixelFormats.first else {
-            throw Failure.noSupportedPixelFormat
-        }
+        let supported = newConfiguration.supportedPixelFormats
+        guard !supported.isEmpty else { throw Failure.noSupportedPixelFormat }
+        // Keep the destination in the source's bit depth when the processor
+        // reports that format. Falling back to the first format would mix a
+        // 10-bit source with an 8-bit destination and corrupt the result.
+        let format = supported.contains(sourceFormat) ? sourceFormat : supported[0]
         let newProcessor = VTFrameProcessor()
         do {
             try newProcessor.startSession(configuration: newConfiguration)
@@ -338,6 +377,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
         destinationFormat = format
         configuredWidth = width
         configuredHeight = height
+        configuredFormat = format
     }
 
     private func endSessionLocked() {
@@ -350,6 +390,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
         destinationFormat = nil
         configuredWidth = 0
         configuredHeight = 0
+        configuredFormat = 0
     }
 
     /// Must be called on `stateQueue`. Pool reuse removes one full pixel-buffer

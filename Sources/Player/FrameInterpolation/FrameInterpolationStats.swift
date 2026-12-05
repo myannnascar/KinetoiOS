@@ -24,6 +24,7 @@ final class FrameInterpolationStats {
         // real observation, not estimates, and persist across generations.
         let inputSize: String
         let inputFormat: String
+        let observedFormat: String
         let frameIntervalMs: Double
         let destinationInfo: String
         let lastVTError: String
@@ -62,6 +63,7 @@ final class FrameInterpolationStats {
     // Diagnostic observations
     private var inputSize = "—"
     private var inputFormat = "—"
+    private var observedFormat = "—"
     private var frameIntervalMs: Double = 0
     private var destinationInfo = "—"
     private var lastVTError = "—"
@@ -105,6 +107,15 @@ final class FrameInterpolationStats {
         inputSize = "\(width)×\(height)"
         inputFormat = Self.fourCC(format)
         if intervalMs.isFinite, intervalMs > 0 { frameIntervalMs = intervalMs }
+        lock.unlock()
+    }
+
+    /// Records the actual pixel format observed at the interception point,
+    /// including frames rejected by eligibility. This distinguishes
+    /// "hook not reached" from "format unsupported".
+    func recordObserved(size: String, format: OSType) {
+        lock.lock()
+        observedFormat = "\(size) · \(Self.fourCC(format))"
         lock.unlock()
     }
 
@@ -266,6 +277,7 @@ final class FrameInterpolationStats {
             failures: failures,
             inputSize: inputSize,
             inputFormat: inputFormat,
+            observedFormat: observedFormat,
             frameIntervalMs: frameIntervalMs,
             destinationInfo: destinationInfo,
             lastVTError: lastVTError,
