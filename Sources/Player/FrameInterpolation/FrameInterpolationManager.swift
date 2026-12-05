@@ -43,7 +43,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
     private static let formatLock = NSLock()
     private static var formatCache: [String: [OSType]] = [:]
 
-    private static func supportedFormats(width: Int, height: Int) -> [OSType] {
+    static func supportedFormats(width: Int, height: Int) -> [OSType] {
         let key = "\(width)x\(height)"
         formatLock.lock()
         if let cached = formatCache[key] {

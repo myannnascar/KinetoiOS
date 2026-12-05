@@ -77,8 +77,7 @@ import UIKit
     /// refreshed on each attach so a renderer replaced by AVFoundation cannot
     /// bypass interception.
     private var trackedRenderers: [WeakRenderer] = []
-    private var hookedClass: AnyClass?
-    private var originalIMP: IMP?
+    private var hooksByClass: [ObjectIdentifier: IMP] = [:]
     private let enqueueSelector = NSSelectorFromString("enqueueSampleBuffer:")
     /// The exact player whose active surface must be hooked. MPVUI keeps
     /// multiple MPVPlatformVideoPlayer surfaces per player, and only the
@@ -223,8 +222,6 @@ import UIKit
         guard !layers.isEmpty else {
             stateLock.lock()
             trackedRenderers = []
-            originalIMP = nil
-            hookedClass = nil
             stateLock.unlock()
             stats.setHookAttached(false)
             return
@@ -234,21 +231,19 @@ import UIKit
         trackedRenderers = renderers.map(WeakRenderer.init)
         stateLock.unlock()
 
-        guard let renderer = renderers.first,
-              let originalClass: AnyClass = object_getClass(renderer),
-              let implementation = class_getMethodImplementation(
-                  originalClass, enqueueSelector
-              )
-        else { return }
-
-        // Change the method on the renderer's class instead of the instance's
-        // isa. AVFoundation may replace its renderer object for 10-bit frames;
-        // a class-level hook still observes the new instance, and `intercept`
-        // filters by the tracked renderer set.
-        stateLock.lock()
-        let alreadyHooked = hookedClass === originalClass && originalIMP != nil
-        stateLock.unlock()
-        if !alreadyHooked {
+        // Hook every distinct renderer class present on this player's video
+        // layers. AVFoundation can use different private classes for different
+        // pixel formats; hooking only the first one silently misses 10-bit.
+        for renderer in renderers {
+            guard let originalClass: AnyClass = object_getClass(renderer) else { continue }
+            let classID = ObjectIdentifier(originalClass)
+            stateLock.lock()
+            let alreadyHooked = hooksByClass[classID] != nil
+            stateLock.unlock()
+            if alreadyHooked { continue }
+            guard let implementation = class_getInstanceMethod(originalClass, enqueueSelector)
+                .flatMap({ method_getImplementation($0) })
+            else { continue }
             let block: @convention(block) (AnyObject, AnyObject) -> Void = { [weak self] object, buffer in
                 guard let self else { return }
                 self.intercept(object: object, buffer: buffer)
@@ -259,8 +254,7 @@ import UIKit
                 ("v@:@" as NSString).utf8String
             )
             stateLock.lock()
-            hookedClass = originalClass
-            originalIMP = implementation
+            hooksByClass[classID] = implementation
             stateLock.unlock()
         }
         stats.setHookAttached(true)
@@ -336,10 +330,15 @@ import UIKit
         stateLock.lock()
         let passthrough = bypass || !enabled
         stateLock.unlock()
+        stats.recordEnqueue()
         if let observed = CMSampleBufferGetImageBuffer(sample) {
             stats.recordObserved(
                 size: "\(CVPixelBufferGetWidth(observed))×\(CVPixelBufferGetHeight(observed))",
-                format: CVPixelBufferGetPixelFormatType(observed)
+                format: CVPixelBufferGetPixelFormatType(observed),
+                supportedFormats: FrameInterpolationManager.supportedFormats(
+                    width: CVPixelBufferGetWidth(observed),
+                    height: CVPixelBufferGetHeight(observed)
+                )
             )
         }
         guard !passthrough,
@@ -369,18 +368,20 @@ import UIKit
     /// its own class's original IMP. No counters are touched: these are OSD
     /// sample buffers, not video frames.
     private func callOriginalUntracked(object: AnyObject, buffer: AnyObject) {
-        guard let originalClass: AnyClass = object_getClass(object),
-              let method = class_getInstanceMethod(originalClass, enqueueSelector)
-        else { return }
-        let implementation = method_getImplementation(method)
+        guard let originalClass: AnyClass = object_getClass(object) else { return }
+        stateLock.lock()
+        let implementation = hooksByClass[ObjectIdentifier(originalClass)]
+        stateLock.unlock()
+        guard let implementation else { return }
         typealias Original = @convention(c) (AnyObject, Selector, AnyObject) -> Void
         unsafeBitCast(implementation, to: Original.self)(object, enqueueSelector, buffer)
     }
 
     private func emitDirect(_ buffer: AnyObject, renderer: AnyObject? = nil) {
         stateLock.lock()
-        let implementation = originalIMP
         let target = renderer ?? trackedRenderers.compactMap(\.object).first
+        let implementation = target.flatMap { object_getClass($0) }
+            .flatMap { hooksByClass[ObjectIdentifier($0)] }
         stateLock.unlock()
         guard let implementation, let target else { return }
         typealias Original = @convention(c) (AnyObject, Selector, AnyObject) -> Void

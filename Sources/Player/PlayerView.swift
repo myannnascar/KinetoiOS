@@ -398,7 +398,9 @@ struct PlayerView: View {
                             Text("输入 \(stats.inputSize) · \(stats.inputFormat) · 间隔 \(String(format: "%.1f", stats.frameIntervalMs))ms")
                                 .lineLimit(1)
                             if stats.observedFormat != "—" {
-                                Text("实测帧 \(stats.observedFormat)")
+                                Text("实测帧 \(stats.observedFormat) · enqueue \(stats.enqueueEvents)")
+                                    .lineLimit(1)
+                                Text("VT支持 \(stats.supportedFormats)")
                                     .lineLimit(1)
                             }
                             Text("目标 \(stats.destinationInfo) · CMS状态 \(stats.cmsSampleStatus)")
