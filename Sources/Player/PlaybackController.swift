@@ -1,6 +1,9 @@
 import Foundation
 import AVFAudio
 import MPVUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Owns the MPV player, the server-authoritative progress pump (铁律 3),
 /// and every runtime control the player UI exposes.
@@ -28,6 +31,11 @@ final class PlaybackController: ObservableObject {
     /// expanded controls instead of auto-resuming, which used to start audio
     /// before the video surface was rebuilt (seconds of sound-only playback).
     @Published private(set) var awaitingManualResume = false
+    /// Incremented when the app returns to the foreground so PlayerView can
+    /// force the chrome open again. `awaitingManualResume` is set while the
+    /// app is backgrounded, where SwiftUI doesn't re-render; on unlock its
+    /// value is unchanged, so a plain `onChange` never fires.
+    @Published private(set) var resumeUINudge: Int = 0
     /// "硬解 · VideoToolbox" / "软解", reported by mpv instead of guessed.
     @Published private(set) var decoderLine: String?
     /// First frame is on screen. The player covers the black canvas with the
@@ -107,6 +115,10 @@ final class PlaybackController: ObservableObject {
     // deactivation/resumption instead of begin/end interruption; adopt these
     // per Apple "Handling audio interruptions".
     private var audioInterrupted = false
+    /// mpv position captured when the interruption began. Resume seeks to just
+    /// before it so A/V clocks are rebuilt from one PTS instead of a bare
+    /// play() on mpv's flushed desynchronised renderer.
+    private var interruptionPosition: Double = 0
 
     func fail(_ message: String) {
         errorMessage = message
@@ -140,33 +152,29 @@ final class PlaybackController: ObservableObject {
 
     // MARK: - Audio interruption handling
 
-    /// iOS 27 audio-session lifecycle. The system posts these on the main
-    /// queue; `@MainActor` keeps all state mutation on that actor.
+    /// Screen lock is detected with `UIApplication.willResignActive`: it fires
+    /// synchronously before the process is suspended, so pausing actually
+    /// executes. We deliberately do NOT use `AVAudioSession.didBecomeInactive`
+    /// as a start signal — mpv calls `setActive:NO` itself on stop(), and that
+    /// `.app` deactivation is indistinguishable from a system one by the time
+    /// the delayed main-queue observer runs (it would pause a fresh episode).
+    /// End signals are idempotent and both are observed so whichever arrives
+    /// first re-expands the UI.
     private func startAudioLifecycleObservers() {
-        let session = AVAudioSession.sharedInstance()
         let center = NotificationCenter.default
-        audioObserverTokens.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification,
-                           object: session, queue: .main) { [weak self] note in
-            guard let self else { return }
-            // Only a SYSTEM deactivation (screen lock, incoming call) is an
-            // interruption. An app-initiated deactivation is our own teardown.
-            guard let context = note.userInfo?[AVAudioSession.deactivationContextKey]
-                    as? AVAudioSession.DeactivationContext,
-                  context.source == .system else { return }
-            Task { @MainActor in self.handleAudioInterruptionBegan() }
+        #if os(iOS)
+        audioObserverTokens.append(center.addObserver(forName: UIApplication.willResignActiveNotification,
+                                   object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleAudioInterruptionBegan() }
         })
-        audioObserverTokens.append(center.addObserver(forName: AVAudioSession.resumptionRecommendationNotification,
-                           object: session, queue: .main) { [weak self] note in
-            guard let self else { return }
-            guard let context = note.userInfo?[AVAudioSession.resumptionContextKey]
-                    as? AVAudioSession.ResumptionContext,
-                  context.recommendation == .shouldResume else { return }
-            Task { @MainActor in self.handleAudioInterruptionEnded() }
+        audioObserverTokens.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                   object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleAudioInterruptionEnded() }
         })
+        #endif
         audioObserverTokens.append(center.addObserver(forName: AVAudioSession.didBecomeActiveNotification,
-                           object: session, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in self.handleAudioSessionActive() }
+                           object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleAudioInterruptionEnded() }
         })
     }
 
@@ -177,10 +185,11 @@ final class PlaybackController: ObservableObject {
     }
 
     private func handleAudioInterruptionBegan() {
+        // Only a real playback session can be interrupted. De-duplicate the
+        // UIKit + audio-session signals so the captured position is stable.
+        guard session != nil, !audioInterrupted else { return }
         audioInterrupted = true
-        // System interruption (lock/call): pause now and wait for an explicit
-        // Play tap. Auto-resuming used to start audio before mpv's video
-        // surface was rebuilt, producing seconds of sound with no picture.
+        interruptionPosition = max(0, Self.seconds(player.position))
         player.pause()
         isPaused = true
         awaitingManualResume = true
@@ -193,18 +202,49 @@ final class PlaybackController: ObservableObject {
         guard audioInterrupted else { return }
         audioInterrupted = false
         errorMessage = nil
-        // Stay paused. The UI keeps showing the cover + Play button until the
-        // user explicitly resumes; do NOT call player.play() here — the video
-        // renderer may still be rebuilding and audio would lead the picture.
+        // Stay paused (user decision). The UI keeps the cover + Play button.
+        isPaused = true
+        // Both UIKit and audio-session "active" signals call this; the guard
+        // makes them idempotent, so exactly one nudge is delivered on unlock.
+        resumeUINudge &+= 1
+        attachFrameInterpolation()
     }
 
-    /// Session active again after an interruption with no resume recommendation
-    /// (or a recommendation we declined). Clear transient errors and make sure
-    /// the interpolation bridge re-attaches to the (possibly replaced) renderer.
-    private func handleAudioSessionActive() {
-        guard !audioInterrupted else { return }
+    /// Resume after a system interruption. A bare `play()` reuses mpv's
+    /// renderer whose audio clock was restarted by the lock-screen flush
+    /// (mpv: "this will cause desync") — that is the seconds-long A/V offset.
+    /// Seeking to the captured position makes mpv reset `end_time_av` and
+    /// re-derive both clocks from the same PTS, so audio and picture start
+    /// together. `seekAndWait` preserves our paused intent, then we play.
+    func resumeFromInterruption() {
+        guard awaitingManualResume else { return }
+        awaitingManualResume = false
+        audioInterrupted = false
         errorMessage = nil
-        attachFrameInterpolation()
+        let target = interruptionPosition
+
+        if frameInterpolationEnabled {
+            seekToken &+= 1
+            let token = seekToken
+            isSeeking = true
+            SampleBufferInterpolationBridge.shared.freezeForSeek()
+            Task { [weak self] in
+                guard let self else { return }
+                do { _ = try await self.player.seekAndWait(to: .seconds(target)) } catch {}
+                guard token == self.seekToken else { return }
+                self.isSeeking = false
+                SampleBufferInterpolationBridge.shared.unfreeze()
+                self.player.play()
+                self.isPaused = false
+            }
+        } else {
+            Task { [weak self] in
+                guard let self else { return }
+                do { _ = try await self.player.seekAndWait(to: .seconds(target)) } catch {}
+                self.player.play()
+                self.isPaused = false
+            }
+        }
     }
 
     /// Samples counters twice a second. Reading a snapshot only takes a short
@@ -263,6 +303,8 @@ final class PlaybackController: ObservableObject {
         errorMessage = nil
         finished = false
         awaitingManualResume = false
+        audioInterrupted = false
+        interruptionPosition = 0
         hasFrame = false
         decoderLine = nil
         // New source = new frame-interpolation generation. No old frame may
@@ -320,16 +362,23 @@ final class PlaybackController: ObservableObject {
     // MARK: - Runtime controls
 
     func togglePlayback() {
+        // A Play tap after an interruption must go through the seek-rebuild
+        // path, not a bare toggle on mpv's desynchronised renderer.
+        if awaitingManualResume {
+            if isPaused { resumeFromInterruption() }
+            return
+        }
         player.togglePlayback()
         isPaused = player.isPaused
-        // An explicit Play tap ends the manual-resume wait.
-        if !isPaused { awaitingManualResume = false }
     }
 
     func setPaused(_ paused: Bool) {
+        if awaitingManualResume, !paused {
+            resumeFromInterruption()
+            return
+        }
         if paused { player.pause() } else { player.play() }
         isPaused = paused
-        if !paused { awaitingManualResume = false }
     }
 
     /// Monotonic token: a late seek completion must not restore interpolation
@@ -438,6 +487,9 @@ final class PlaybackController: ObservableObject {
         finished = false
         hasFrame = false
         decoderLine = nil
+        awaitingManualResume = false
+        audioInterrupted = false
+        interruptionPosition = 0
 
         if let client, let session {
             Task {
@@ -467,7 +519,14 @@ final class PlaybackController: ObservableObject {
                 // view's ancestor chain — for nothing.
                 assign(\.statusText, text)
                 assign(\.ready, player.isPlaybackReady)
-                assign(\.isPaused, player.isPaused)
+                // After an interruption mpv's renderer restart can flip its
+                // internal pause flag back to false. While we are waiting for
+                // the user's explicit Play, keep our paused state instead of
+                // mirroring that stale value — otherwise the button reads
+                // "Pause" while the screen shows the cover.
+                if !self.awaitingManualResume {
+                    assign(\.isPaused, player.isPaused)
+                }
                 assign(\.subtitleTracks, player.subtitleTracks)
                 assign(\.audioTracks, player.audioTracks)
                 assign(\.volume, player.volume)

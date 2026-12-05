@@ -184,14 +184,21 @@ struct PlayerView: View {
             if done { scheduleNextEpisode() }
         }
         .onChange(of: controller.awaitingManualResume) { _, waiting in
-            // After a system audio interruption the player is paused and the
-            // video surface may still be rebuilding. Keep the cover + full
-            // controls visible so the Play button is obvious; never auto-hide
-            // while waiting for that explicit tap.
+            // After a system audio interruption the player is paused. Keep the
+            // cover + controls visible so Play is obvious; never auto-hide.
             if waiting {
                 hideTask?.cancel()
                 showControls = true
             }
+        }
+        .onChange(of: controller.resumeUINudge) { _, _ in
+            // Interruption begin/end happened while the app was backgrounded,
+            // where SwiftUI doesn't re-render. On unlock `awaitingManualResume`
+            // keeps the same value, so its onChange never fires — this nudge
+            // is the explicit signal to expand the chrome and show Play.
+            guard controller.awaitingManualResume else { return }
+            hideTask?.cancel()
+            showControls = true
         }
         .onChange(of: surfaceReady) { _, ready in
             // The mpv sample-buffer renderer only exists after the surface is
