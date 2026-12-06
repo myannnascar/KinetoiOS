@@ -108,7 +108,15 @@ struct PlayerPresenter: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
         context.coordinator.onRequestClose = onRequestClose
-        if let item, uiViewController.presentedViewController == nil {
+        // Present from the deepest visible controller, not from this embedded
+        // one. A page pushed later (e.g. the episode page) sits *above* this
+        // controller in the navigation stack, and presenting from a covered
+        // controller either defers the modal or shows it underneath the pushed
+        // page — which is why tapping Play on the episode page looked dead until
+        // the page was popped.
+        let existing = Self.presentedPlayer(from: uiViewController)
+        if let item, existing == nil {
+            let presenter = Self.topmostPresenter(from: uiViewController)
             // Open the gate before presenting so the later landscape rotation
             // is not intersected down to portrait.
             OrientationGate.playerActive = true
@@ -124,7 +132,7 @@ struct PlayerPresenter: UIViewControllerRepresentable {
             // transition completes do we request landscape. UIKit animates the
             // 90° scene rotation (setNeedsUpdate... animates by default). Doing
             // it mid-presentation is why M4-17 showed no animation at all.
-            uiViewController.present(controller, animated: true) { [weak controller] in
+            presenter.present(controller, animated: true) { [weak controller] in
                 Task { @MainActor in
                     guard let controller, !controller.isBeingDismissed,
                           !controller.didRequestClose else { return }
@@ -137,13 +145,55 @@ struct PlayerPresenter: UIViewControllerRepresentable {
                 }
             }
         } else if item == nil,
-                  let presented = uiViewController.presentedViewController as? PlayerHostingController,
+                  let presented = Self.presentedPlayer(from: uiViewController),
+                  // Only the presenter that owns the modal may tear it down.
+                  // Several screens carry a `PlayerPresenter` (home and detail),
+                  // and a presenter with a nil item must not close a player that
+                  // another screen opened.
+                  presented === context.coordinator.presented,
                   !presented.isBeingDismissed, !presented.didRequestClose {
             // SwiftUI state cleared without the close button (e.g. parent pop):
             // rotate back, then dismiss.
             presented.didRequestClose = true
             presented.rotateToPortraitThenDismiss()
         }
+    }
+
+    /// Window's deepest visible controller: climb to the root, then follow the
+    /// presented chain and the navigation stack's visible page.
+    @MainActor
+    static func topmostPresenter(from viewController: UIViewController) -> UIViewController {
+        var root = viewController
+        while let parent = root.parent { root = parent }
+        return deepest(from: root)
+    }
+
+    @MainActor
+    private static func deepest(from controller: UIViewController) -> UIViewController {
+        if let presented = controller.presentedViewController {
+            return deepest(from: presented)
+        }
+        if let nav = controller as? UINavigationController, let visible = nav.visibleViewController {
+            return deepest(from: visible)
+        }
+        if let tabs = controller as? UITabBarController, let selected = tabs.selectedViewController {
+            return deepest(from: selected)
+        }
+        return controller
+    }
+
+    /// The player, wherever it sits in the presentation chain rooted at the
+    /// window's root controller.
+    @MainActor
+    static func presentedPlayer(from viewController: UIViewController) -> PlayerHostingController? {
+        var root = viewController
+        while let parent = root.parent { root = parent }
+        var current: UIViewController? = root
+        while let controller = current {
+            if let player = controller as? PlayerHostingController { return player }
+            current = controller.presentedViewController
+        }
+        return nil
     }
 
     /// Keeps SwiftUI's `item` in sync and drives the coordinated close.

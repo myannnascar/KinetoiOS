@@ -58,6 +58,8 @@ struct HomeScreenView: View {
     var onRefresh: () async -> Void = {}
 
     @State private var heroIndex = 0
+    /// Live horizontal offset of the hero strip while a finger is on it.
+    @State private var heroDrag: CGFloat = 0
     /// Set by any manual page change, so the automatic rotation does not yank
     /// the hero away from someone who is browsing it by hand.
     @State private var lastManualInteraction = Date.distantPast
@@ -151,27 +153,32 @@ struct HomeScreenView: View {
         .frame(width: width, height: height)
     }
 
+    /// Only called with two or more heroes (see `artworkLayer`).
+    ///
     /// HIG `scroll-views` (2026-06-08): "Avoid putting a scroll view inside
     /// another scroll view with the same orientation… It's alright to place a
-    /// horizontal scroll view inside a vertical scroll view" — so the hero pages
-    /// horizontally on top of the vertical page scroll. Page style brings the
-    /// system's own swipe, rubber-band and paging behaviour.
-    @ViewBuilder
+    /// horizontal scroll view inside a vertical scroll view" — a hero that pages
+    /// horizontally is legitimate. It is *not* built on `TabView(.page)`, though:
+    /// inside this vertical root scroll view its internal pan never began (the
+    /// outer scroll view won the gesture), so swiping the artwork did nothing
+    /// while the dots still worked. A plain HStack strip plus a horizontal drag
+    /// keeps follow-the-finger paging and leaves vertical scrolling untouched
+    /// (`simultaneousGesture`).
     private func pagedArtwork(width: CGFloat, height: CGFloat) -> some View {
-        #if os(iOS)
-        TabView(selection: heroSelection) {
-            ForEach(Array(model.heroes.enumerated()), id: \.element.id) { index, hero in
+        let count = max(1, model.heroes.count)
+        let page = heroIndex % count
+
+        return HStack(spacing: 0) {
+            ForEach(model.heroes) { hero in
                 heroArtwork(hero, width: width, height: height)
-                    .tag(index)
             }
         }
-        .tabViewStyle(.page(indexDisplayMode: .never))
-        .frame(width: width, height: height)
-        #else
-        // The page style is iOS-only; the desktop preview just shows the current
-        // hero (this app ships on iOS).
-        heroArtwork(model.heroes[heroIndex % model.heroes.count], width: width, height: height)
-        #endif
+        .frame(width: width * CGFloat(count), height: height, alignment: .leading)
+        .offset(x: -CGFloat(page) * width + heroDrag)
+        .frame(width: width, height: height, alignment: .leading)
+        .clipped()
+        .contentShape(Rectangle())
+        .simultaneousGesture(heroSwipe(width: width))
     }
 
     private func heroArtwork(_ hero: HeroItem, width: CGFloat, height: CGFloat) -> some View {
@@ -180,16 +187,38 @@ struct HomeScreenView: View {
             .clipped()
     }
 
-    /// `heroIndex` is kept unbounded (automatic rotation just increments), while
-    /// the pager only accepts real page numbers.
-    private var heroSelection: Binding<Int> {
-        Binding(
-            get: {
-                guard !model.heroes.isEmpty else { return 0 }
-                return heroIndex % model.heroes.count
-            },
-            set: { heroIndex = $0 }
-        )
+    private func heroSwipe(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                // Only horizontal movement moves the strip; vertical drags remain
+                // the page scroll's business.
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                let count = max(1, model.heroes.count)
+                let page = heroIndex % count
+                var dx = value.translation.width
+                // Rubber-band at the ends instead of showing empty space.
+                if (page == 0 && dx > 0) || (page == count - 1 && dx < 0) { dx *= 0.35 }
+                heroDrag = dx
+            }
+            .onEnded { value in
+                let count = max(1, model.heroes.count)
+                let page = heroIndex % count
+                let dx = value.translation.width
+                let projected = value.predictedEndTranslation.width
+                let horizontal = abs(dx) > abs(value.translation.height) * 1.2
+
+                var target = page
+                if horizontal, abs(dx) > width * 0.2 || abs(projected) > width * 0.55 {
+                    target = dx < 0 ? page + 1 : page - 1
+                }
+                target = min(max(0, target), count - 1)
+
+                withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.34, dampingFraction: 0.86)) {
+                    heroIndex = target
+                    heroDrag = 0
+                }
+                if target != page { lastManualInteraction = Date() }
+            }
     }
 
     private func heroCopy(_ hero: HeroItem) -> some View {
