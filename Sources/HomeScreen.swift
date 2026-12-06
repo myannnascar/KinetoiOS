@@ -104,11 +104,6 @@ struct HomeScreenView: View {
         ZStack(alignment: .bottomLeading) {
             artworkLayer(width: width, height: height)
 
-            // Both gradients are decoration: without `allowsHitTesting(false)`
-            // they are the topmost views under a finger and swallow every touch,
-            // so the paging gesture below never receives one. This is why the
-            // hero did not swipe at all (the dots worked because they sit above
-            // the gradients in their own row).
             LinearGradient(
                 stops: [
                     .init(color: K.background.opacity(0.72), location: 0),
@@ -120,6 +115,9 @@ struct HomeScreenView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
+            // Decoration only. Without this the gradient is the topmost view
+            // under a finger and swallows every touch, so the paging gesture
+            // below never receives one — that is why the hero never swiped.
             .allowsHitTesting(false)
 
             LinearGradient(
@@ -145,8 +143,9 @@ struct HomeScreenView: View {
         }
         .frame(width: width, height: height)
         .clipped()
-        // The paging gesture belongs to the whole hero (the common ancestor of
-        // artwork, gradients and copy), not to the artwork layer alone.
+        // The paging gesture belongs to the whole hero — the common ancestor of
+        // artwork, gradients and copy — not to the artwork layer alone, which
+        // sits *below* the gradients and never sees a touch.
         .contentShape(Rectangle())
         .simultaneousGesture(heroSwipe(width: width))
     }
@@ -432,7 +431,7 @@ struct HomeScreenView: View {
                 Text(serverName)
             }
             Divider()
-            // Which build is installed — a screenshot of this menu is proof of
+            // Which build is installed. A screenshot of this row is proof of
             // what was actually tested.
             Text("版本 \(BuildInfo.version)（\(BuildInfo.stamp)）")
             Divider()
@@ -569,4 +568,11 @@ struct DotPager: View {
         let ratio = min(max(x / width, 0), 0.9999)
         return min(count - 1, Int(ratio * CGFloat(count)))
     }
+}
+
+/// Build identity, shown in the account menu.
+enum BuildInfo {
+    static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+    /// Bumped by hand for every delivered build.
+    static let stamp = "2026-12-06.4"
 }

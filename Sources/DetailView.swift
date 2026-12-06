@@ -13,6 +13,7 @@ struct DetailView: View {
     let client: JFClient
 
     @State private var model: DetailModel
+    @State private var playing: JFItem?
     /// Level three: one episode's own page. Wrapped in its own route type so it
     /// does not register a second `JFItem` destination on the same stack (the
     /// home screen already owns that type and SwiftUI resolves destinations by
@@ -52,10 +53,18 @@ struct DetailView: View {
                 episode: route.item,
                 series: model.item,
                 siblings: model.episodes,
-                client: client,
-                onPlay: { episode in playNow(episode) }
+                client: client
             )
         }
+        #if os(iOS)
+        .background(
+            PlayerPresenter(item: $playing, client: client) { playing = nil }
+        )
+        #else
+        .fullScreenCover(item: $playing) { episode in
+            PlayerView(item: episode, client: client)
+        }
+        #endif
         .task { await load() }
         #if os(iOS)
         .enableEdgeBackGesture()
@@ -84,7 +93,7 @@ struct DetailView: View {
     /// page, so the stream is always prefetched before the player appears.
     private func playNow(_ episode: JFItem) {
         PlaybackPreflight.shared.prefetch(episode, client: client)
-        PlayerCenter.shared.play(episode, client: client)
+        playing = episode
     }
 
     private func load() async {
@@ -169,22 +178,18 @@ struct EpisodeDetailView: View {
     let series: JFItem
     let siblings: [JFItem]
     let client: JFClient
-    var onPlay: (JFItem) -> Void
 
     @State private var model: EpisodeDetailModel
+    /// This page presents the player itself. The series page underneath is
+    /// covered by this one, and a covered page's presenter is exactly what made
+    /// Play look dead here; the visible page presents without any of that.
+    @State private var playing: JFItem?
     @Environment(\.dismiss) private var dismiss
 
-    init(
-        episode: JFItem,
-        series: JFItem,
-        siblings: [JFItem],
-        client: JFClient,
-        onPlay: @escaping (JFItem) -> Void
-    ) {
+    init(episode: JFItem, series: JFItem, siblings: [JFItem], client: JFClient) {
         self.series = series
         self.siblings = siblings
         self.client = client
-        self.onPlay = onPlay
         _model = State(initialValue: EpisodeDetailModel(episode: episode, series: series, siblings: siblings))
     }
 
@@ -193,7 +198,7 @@ struct EpisodeDetailView: View {
             model: model,
             imageURL: artwork,
             onBack: { dismiss() },
-            onPlay: { episode in onPlay(episode) },
+            onPlay: { episode in present(episode) },
             onSelect: { next in
                 model = EpisodeDetailModel(episode: next, series: series, siblings: siblings)
                 Task { await enrich(next) }
@@ -202,8 +207,14 @@ struct EpisodeDetailView: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         .enableEdgeBackGesture()
+        .background(PlayerPresenter(item: $playing, client: client) { playing = nil })
         #endif
         .task { await enrich(model.episode) }
+    }
+
+    private func present(_ episode: JFItem) {
+        PlaybackPreflight.shared.prefetch(episode, client: client)
+        playing = episode
     }
 
     private func artwork(_ item: JFItem, _ kind: ArtworkKind, _ width: Int) -> URL? {

@@ -50,11 +50,5 @@ struct AppRootView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear { state.restore() }
-        #if os(iOS)
-        // One presenter for the whole app, outside the navigation stack. A
-        // per-page presenter stops being able to present as soon as another page
-        // is pushed on top of it (see PlayerCenter).
-        .background(PlayerPresenter(center: PlayerCenter.shared))
-        #endif
     }
 }
