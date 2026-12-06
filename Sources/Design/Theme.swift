@@ -66,20 +66,91 @@ enum Screen {
 /// One design language for the whole app: a near-black canvas, one warm accent,
 /// one radii scale, semantic type styles (so Dynamic Type works), and materials
 /// used only for floating chrome — never for content.
+/// One design language for the whole app. Every colour is a *dynamic* colour
+/// with a light, a dark and a high-contrast variant.
+///
+/// HIG `color` (2025-12-16): "**Avoid hard-coding system color values in your
+/// app.**" — and "If you define a custom color, make sure to supply light and
+/// dark variants, and an increased contrast option for each variant… **Even if
+/// your app ships in a single appearance mode, provide both light and dark
+/// colors to support Liquid Glass adaptivity.**" This app is dark by design
+/// (media app, forced dark appearance), but every colour below still answers for
+/// light, dark and Increase Contrast, via `UIColor(dynamicProvider:)`.
 enum K {
-    /// Page canvas. Deliberately the darkest step so content can sit *on* it.
-    static let background = Color(hex: "0A0B10")
-    /// One step up: grouped areas and hero placeholders (HIG `color`: primary /
-    /// secondary / tertiary backgrounds exist to "convey a hierarchy").
-    static let backgroundSoft = Color(hex: "12141B")
-    static let surface = Color(hex: "171A22")
-    static let surfaceRaised = Color(hex: "232733")
-    static let accent = Color(hex: "E7B45E")
-    static let accentSoft = Color(hex: "F6DCA8")
-    static let text = Color.white
-    static let textMuted = Color.white.opacity(0.66)
-    static let textFaint = Color.white.opacity(0.38)
-    static let hairline = Color.white.opacity(0.10)
+    /// Page canvas. The darkest structural step so content sits *on* it.
+    static let background = dynamic(
+        light: (0xF2F2F7, 1), dark: (0x0A0B10, 1),
+        highLight: (0xFFFFFF, 1), highDark: (0x000000, 1)
+    )
+    /// One step up: grouped areas and hero placeholders.
+    static let backgroundSoft = dynamic(
+        light: (0xFFFFFF, 1), dark: (0x12141B, 1),
+        highLight: (0xFFFFFF, 1), highDark: (0x05060A, 1)
+    )
+    static let surface = dynamic(
+        light: (0xFFFFFF, 1), dark: (0x171A22, 1),
+        highLight: (0xFFFFFF, 1), highDark: (0x1E222C, 1)
+    )
+    static let surfaceRaised = dynamic(
+        light: (0xE9EAEF, 1), dark: (0x232733, 1),
+        highLight: (0xDDDEE5, 1), highDark: (0x2A2F3C, 1)
+    )
+    /// Warm accent. The light variant is darker so it keeps 4.5:1 on white.
+    static let accent = dynamic(
+        light: (0xA96A1E, 1), dark: (0xE7B45E, 1),
+        highLight: (0x7A4A12, 1), highDark: (0xFFD08A, 1)
+    )
+    static let accentSoft = dynamic(
+        light: (0xC98B3C, 1), dark: (0xF6DCA8, 1),
+        highLight: (0x9A6520, 1), highDark: (0xFFE7C4, 1)
+    )
+    static let text = dynamic(
+        light: (0x000000, 1), dark: (0xFFFFFF, 1),
+        highLight: (0x000000, 1), highDark: (0xFFFFFF, 1)
+    )
+    static let textMuted = dynamic(
+        light: (0x000000, 0.62), dark: (0xFFFFFF, 0.66),
+        highLight: (0x000000, 0.80), highDark: (0xFFFFFF, 0.86)
+    )
+    static let textFaint = dynamic(
+        light: (0x000000, 0.42), dark: (0xFFFFFF, 0.40),
+        highLight: (0x000000, 0.62), highDark: (0xFFFFFF, 0.58)
+    )
+    static let hairline = dynamic(
+        light: (0x000000, 0.12), dark: (0xFFFFFF, 0.10),
+        highLight: (0x000000, 0.22), highDark: (0xFFFFFF, 0.20)
+    )
+    /// Content drawn on a white capsule. Always dark: the capsule stays white in
+    /// every appearance, so this must not follow the text colour.
+    static let ink = Color(hex: "0A0B10")
+
+    // MARK: Dynamic colour plumbing
+
+    /// Light / dark / Increase-Contrast variants for one colour, resolved by the
+    /// system through `UIColor(dynamicProvider:)`.
+    static func dynamic(
+        light: (hex: UInt32, alpha: CGFloat),
+        dark: (hex: UInt32, alpha: CGFloat),
+        highLight: (hex: UInt32, alpha: CGFloat)? = nil,
+        highDark: (hex: UInt32, alpha: CGFloat)? = nil
+    ) -> Color {
+        #if os(iOS)
+        Color(uiColor: UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let high = traits.accessibilityContrast == .high
+            let chosen: (hex: UInt32, alpha: CGFloat)
+            if isDark {
+                chosen = high ? (highDark ?? dark) : dark
+            } else {
+                chosen = high ? (highLight ?? light) : light
+            }
+            return UIColor(rgb: chosen.hex, alpha: chosen.alpha)
+        })
+        #else
+        // Desktop previews are dark-only.
+        Color(hex: String(format: "%06X", dark.hex)).opacity(Double(dark.alpha))
+        #endif
+    }
 
     /// 8 / 12 / 16 / 24 — every corner in the app comes from this scale.
     static let radiusTiny: CGFloat = 8
@@ -94,6 +165,19 @@ enum K {
     static let pagePadding: CGFloat = 12
     static let railSpacing: CGFloat = 12
 }
+
+#if os(iOS)
+extension UIColor {
+    convenience init(rgb: UInt32, alpha: CGFloat = 1) {
+        self.init(
+            red: CGFloat((rgb >> 16) & 0xFF) / 255,
+            green: CGFloat((rgb >> 8) & 0xFF) / 255,
+            blue: CGFloat(rgb & 0xFF) / 255,
+            alpha: alpha
+        )
+    }
+}
+#endif
 
 extension Color {
     init(hex: String) {
@@ -198,7 +282,7 @@ struct PrimaryAction: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(K.background)
+            .foregroundStyle(K.ink)
             .frame(maxWidth: compact ? nil : .infinity)
             .frame(minHeight: 48)
             .padding(.horizontal, compact ? 18 : 22)

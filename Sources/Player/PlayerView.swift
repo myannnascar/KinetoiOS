@@ -658,7 +658,7 @@ struct PlayerView: View {
                     if let nextEpisode { play(nextEpisode) }
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(K.background)
+                .foregroundStyle(K.ink)
                 .padding(.horizontal, 12)
                 .frame(height: 32)
                 .background(Capsule().fill(Color.white))

@@ -56,7 +56,7 @@ struct ConnectView: View {
                     .shadow(color: K.accent.opacity(0.28), radius: 24, y: 10)
                 Image(systemName: "play.fill")
                     .font(.system(size: 30, weight: .bold))
-                    .foregroundStyle(K.background)
+                    .foregroundStyle(K.ink)
                     .offset(x: 2)
             }
             Text("Kineto")
@@ -101,11 +101,11 @@ struct ConnectView: View {
                 Task { await connect() }
             } label: {
                 HStack(spacing: 10) {
-                    if connecting { ProgressView().tint(K.background) }
+                    if connecting { ProgressView().tint(K.ink) }
                     Text(connecting ? "正在连接…" : "进入影库")
                         .font(.headline.weight(.bold))
                 }
-                .foregroundStyle(K.background)
+                .foregroundStyle(K.ink)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: 52)
                 .background(Capsule().fill(Color.white))

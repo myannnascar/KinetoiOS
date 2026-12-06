@@ -347,7 +347,7 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                K.background.ignoresSafeArea()
+                PageBackdrop().ignoresSafeArea()
 
                 if searching && results.isEmpty {
                     ProgressView().tint(K.textMuted)

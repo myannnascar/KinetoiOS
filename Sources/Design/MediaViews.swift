@@ -446,7 +446,7 @@ struct MessageCard: View {
                 Button(action: action) {
                     Text(actionTitle)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(K.background)
+                        .foregroundStyle(K.ink)
                         .padding(.horizontal, 18)
                         .frame(minHeight: 44)
                         .background(Capsule().fill(Color.white))
