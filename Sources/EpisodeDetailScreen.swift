@@ -82,12 +82,11 @@ struct EpisodeDetailScreenView: View {
                     .frame(width: width, alignment: .leading)
                     .padding(.top, 20)
                     .padding(.bottom, 36 + bottom)
-                    .background(K.background)
                 }
                 .frame(width: width, alignment: .leading)
             }
             .frame(width: width, height: height)
-            .background(K.background)
+            .background(PageBackdrop())
             .overlay(alignment: .topLeading) { backButton.padding(.top, top) }
         }
         .ignoresSafeArea()
@@ -108,7 +107,7 @@ struct EpisodeDetailScreenView: View {
 
             LinearGradient(
                 stops: [
-                    .init(color: K.background.opacity(0.55), location: 0),
+                    .init(color: K.background.opacity(0.45), location: 0),
                     .init(color: K.background.opacity(0.06), location: 0.26),
                     .init(color: K.background.opacity(0.52), location: 0.70),
                     .init(color: K.background.opacity(0.94), location: 0.92),

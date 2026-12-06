@@ -30,7 +30,7 @@ struct ConnectView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .background(K.background.ignoresSafeArea())
+        .background(PageBackdrop().ignoresSafeArea())
         .onAppear { server = state.baseURL }
     }
 

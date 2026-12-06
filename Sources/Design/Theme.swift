@@ -67,8 +67,11 @@ enum Screen {
 /// one radii scale, semantic type styles (so Dynamic Type works), and materials
 /// used only for floating chrome — never for content.
 enum K {
-    static let background = Color(hex: "08090D")
-    static let backgroundSoft = Color(hex: "101218")
+    /// Page canvas. Deliberately the darkest step so content can sit *on* it.
+    static let background = Color(hex: "0A0B10")
+    /// One step up: grouped areas and hero placeholders (HIG `color`: primary /
+    /// secondary / tertiary backgrounds exist to "convey a hierarchy").
+    static let backgroundSoft = Color(hex: "12141B")
     static let surface = Color(hex: "171A22")
     static let surfaceRaised = Color(hex: "232733")
     static let accent = Color(hex: "E7B45E")
@@ -105,6 +108,35 @@ extension Color {
 }
 
 // MARK: - Materials
+
+/// The canvas behind every non-player screen.
+///
+/// A single flat fill reads as an unfinished black slab on OLED. This keeps the
+/// dark identity but gives the page a *tone*: the canvas lifts slightly toward
+/// the top and carries a very low-alpha accent haze, so content sits in a space
+/// rather than on a void. It replaces `K.background` as a page fill; it is not a
+/// content-layer material, so it never competes with Liquid Glass chrome.
+struct PageBackdrop: View {
+    var glow: Color = K.accent
+
+    var body: some View {
+        ZStack {
+            K.background
+            LinearGradient(
+                colors: [K.backgroundSoft, K.background],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            RadialGradient(
+                colors: [glow.opacity(0.07), .clear],
+                center: .init(x: 0.5, y: 0.02),
+                startRadius: 0,
+                endRadius: 520
+            )
+            .blendMode(.plusLighter)
+        }
+    }
+}
 
 /// Floating chrome uses **Liquid Glass**, not a standard material.
 ///

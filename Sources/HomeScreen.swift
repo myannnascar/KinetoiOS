@@ -84,7 +84,7 @@ struct HomeScreenView: View {
                 .frame(width: width, alignment: .leading)
             }
             .frame(width: width, height: height)
-            .background(K.background)
+            .background(PageBackdrop())
             // HIG `scroll-views` (2026-06-08): a scroll edge effect provides the
             // separation between floating chrome and scrolling content. The
             // system version adapts to whatever artwork scrolls behind it, which
@@ -111,7 +111,7 @@ struct HomeScreenView: View {
 
             LinearGradient(
                 stops: [
-                    .init(color: K.background.opacity(0.72), location: 0),
+                    .init(color: K.background.opacity(0.55), location: 0),
                     .init(color: K.background.opacity(0.10), location: 0.22),
                     .init(color: K.background.opacity(0.24), location: 0.52),
                     .init(color: K.background.opacity(0.86), location: 0.84),
@@ -387,7 +387,6 @@ struct HomeScreenView: View {
         .frame(width: width, alignment: .leading)
         .padding(.top, 24)
         .padding(.bottom, 32 + bottomInset)
-        .background(K.background)
     }
 
     // MARK: Chrome
@@ -569,5 +568,5 @@ struct DotPager: View {
 enum BuildInfo {
     static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     /// Bumped by hand for every delivered build.
-    static let stamp = "2026-12-06.7"
+    static let stamp = "2026-12-06.8"
 }

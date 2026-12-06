@@ -241,7 +241,7 @@ struct CollectionView: View {
         GeometryReader { geo in
             let w = geo.size.width
             ZStack {
-                K.background.ignoresSafeArea()
+                PageBackdrop().ignoresSafeArea()
 
                 if loading && items.isEmpty {
                     ProgressView().tint(K.textMuted)

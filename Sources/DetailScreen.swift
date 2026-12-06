@@ -72,12 +72,11 @@ struct DetailScreenView: View {
                     .frame(width: w, alignment: .leading)
                     .padding(.top, 24)
                     .padding(.bottom, 32 + bottom)
-                    .background(K.background)
                 }
                 .frame(width: w, alignment: .leading)
             }
             .frame(width: w, height: h)
-            .background(K.background)
+            .background(PageBackdrop())
             .overlay(alignment: .topLeading) {
                 backButton.padding(.top, top)
             }
@@ -101,7 +100,7 @@ struct DetailScreenView: View {
 
             LinearGradient(
                 stops: [
-                    .init(color: K.background.opacity(0.62), location: 0),
+                    .init(color: K.background.opacity(0.5), location: 0),
                     .init(color: K.background.opacity(0.08), location: 0.28),
                     .init(color: K.background.opacity(0.46), location: 0.66),
                     .init(color: K.background.opacity(0.94), location: 0.9),
