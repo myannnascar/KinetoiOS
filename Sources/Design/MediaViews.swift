@@ -374,15 +374,18 @@ struct EpisodeRow: View {
 
                 Spacer(minLength: 0)
 
-                Image(systemName: "play.circle")
-                    .font(.system(size: 20, weight: .regular))
+                // A chevron, not a play glyph: the row now opens the episode's
+                // own detail page, where playback starts (HIG `lists-and-tables`:
+                // a chevron communicates navigation into a detail view).
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(K.textMuted)
             }
             .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("播放 \(item.name)")
+        .accessibilityLabel("查看 \(item.name) 详情")
     }
 
     /// Runtime, prefixed with how far the server says the episode has been

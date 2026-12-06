@@ -58,6 +58,9 @@ struct HomeScreenView: View {
     var onRefresh: () async -> Void = {}
 
     @State private var heroIndex = 0
+    /// Set by any manual page change, so the automatic rotation does not yank
+    /// the hero away from someone who is browsing it by hand.
+    @State private var lastManualInteraction = Date.distantPast
     /// Re-reads the window's safe-area insets once the view is on screen; on the
     /// very first frame the key window may not exist yet.
     @State private var appeared = false
@@ -138,15 +141,55 @@ struct HomeScreenView: View {
     private func artworkLayer(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
             K.backgroundSoft
-            ForEach(Array(model.heroes.enumerated()), id: \.element.id) { index, hero in
-                Artwork(url: heroBackdrop(hero), contentMode: .fill, preview: heroBackdropPreview(hero))
-                    .frame(width: width, height: height)
-                    .clipped()
-                    .opacity(index == heroIndex % max(1, model.heroes.count) ? 1 : 0)
+
+            if model.heroes.count > 1 {
+                pagedArtwork(width: width, height: height)
+            } else if let hero = model.heroes.first {
+                heroArtwork(hero, width: width, height: height)
             }
         }
         .frame(width: width, height: height)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.85), value: heroIndex)
+    }
+
+    /// HIG `scroll-views` (2026-06-08): "Avoid putting a scroll view inside
+    /// another scroll view with the same orientation… It's alright to place a
+    /// horizontal scroll view inside a vertical scroll view" — so the hero pages
+    /// horizontally on top of the vertical page scroll. Page style brings the
+    /// system's own swipe, rubber-band and paging behaviour.
+    @ViewBuilder
+    private func pagedArtwork(width: CGFloat, height: CGFloat) -> some View {
+        #if os(iOS)
+        TabView(selection: heroSelection) {
+            ForEach(Array(model.heroes.enumerated()), id: \.element.id) { index, hero in
+                heroArtwork(hero, width: width, height: height)
+                    .tag(index)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .frame(width: width, height: height)
+        #else
+        // The page style is iOS-only; the desktop preview just shows the current
+        // hero (this app ships on iOS).
+        heroArtwork(model.heroes[heroIndex % model.heroes.count], width: width, height: height)
+        #endif
+    }
+
+    private func heroArtwork(_ hero: HeroItem, width: CGFloat, height: CGFloat) -> some View {
+        Artwork(url: heroBackdrop(hero), contentMode: .fill, preview: heroBackdropPreview(hero))
+            .frame(width: width, height: height)
+            .clipped()
+    }
+
+    /// `heroIndex` is kept unbounded (automatic rotation just increments), while
+    /// the pager only accepts real page numbers.
+    private var heroSelection: Binding<Int> {
+        Binding(
+            get: {
+                guard !model.heroes.isEmpty else { return 0 }
+                return heroIndex % model.heroes.count
+            },
+            set: { heroIndex = $0 }
+        )
     }
 
     private func heroCopy(_ hero: HeroItem) -> some View {
@@ -195,11 +238,14 @@ struct HomeScreenView: View {
 
             // Its own row, centred near the bottom (HIG `page-controls.md`:
             // "Center a page control at the bottom of the view or window"). As a
-            // bottom-trailing overlay it sat on top of the 详情 button.
+            // bottom-trailing overlay it sat on top of the 详情 button. It is
+            // tappable and scrubbable, as that page asks.
             if model.heroes.count > 1 {
-                DotPager(count: model.heroes.count, index: heroIndex)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 12)
+                DotPager(count: model.heroes.count, index: heroIndex) { page, animated in
+                    selectHero(page, animated: animated)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -375,9 +421,25 @@ struct HomeScreenView: View {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(9))
             guard !Task.isCancelled else { return }
+            // Someone paged by hand recently: wait a beat before taking over.
+            guard Date().timeIntervalSince(lastManualInteraction) >= 12 else { continue }
             withAnimation(.easeInOut(duration: 0.9)) {
                 heroIndex = (heroIndex + 1) % model.heroes.count
             }
+        }
+    }
+
+    /// Page change from the pager or the dots. A tap animates (the pager slides),
+    /// a scrub does not — HIG `page-controls`: "Avoid animating page transitions
+    /// during scrubbing. Use the animated scrolling transition only for tapping."
+    private func selectHero(_ page: Int, animated: Bool) {
+        guard !model.heroes.isEmpty else { return }
+        let clamped = min(max(0, page), model.heroes.count - 1)
+        lastManualInteraction = Date()
+        if animated {
+            withAnimation(.easeInOut(duration: 0.35)) { heroIndex = clamped }
+        } else {
+            heroIndex = clamped
         }
     }
 
@@ -414,20 +476,55 @@ struct HomeScreenView: View {
     }
 }
 
-/// Small page indicator for the rotating hero.
+/// Small page indicator for the rotating hero. It is not decoration: HIG
+/// `page-controls` describes exactly these two interactions — "People interact
+/// with page controls by tapping or scrubbing (to scrub, people touch the control
+/// and drag left or right)" — so a touch maps to a page and a drag scrubs across
+/// them. Scrubbing must not animate (same page: "Avoid animating page transitions
+/// during scrubbing"), a tap must.
 struct DotPager: View {
     let count: Int
     let index: Int
+    var onSelect: (Int, Bool) -> Void = { _, _ in }
+
+    /// 5pt dots, a 14pt active capsule, 5pt gaps.
+    private var rowWidth: CGFloat {
+        guard count > 0 else { return 0 }
+        return 14 + CGFloat(max(0, count - 1)) * 10
+    }
 
     var body: some View {
-        HStack(spacing: 5) {
-            ForEach(0..<max(0, count), id: \.self) { i in
-                Capsule()
-                    .fill(i == index % max(1, count) ? Color.white : Color.white.opacity(0.35))
-                    .frame(width: i == index % max(1, count) ? 14 : 5, height: 5)
-                    .animation(.easeInOut(duration: 0.25), value: index)
+        GeometryReader { geo in
+            HStack(spacing: 5) {
+                ForEach(0..<max(0, count), id: \.self) { i in
+                    Capsule()
+                        .fill(i == index % max(1, count) ? Color.white : Color.white.opacity(0.35))
+                        .frame(width: i == index % max(1, count) ? 14 : 5, height: 5)
+                        .animation(.easeInOut(duration: 0.25), value: index)
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        onSelect(page(at: value.location.x, width: geo.size.width), false)
+                    }
+                    .onEnded { value in
+                        // A touch that barely moved is a tap: animate to it.
+                        guard abs(value.translation.width) < 4 else { return }
+                        onSelect(page(at: value.location.x, width: geo.size.width), true)
+                    }
+            )
         }
-        .accessibilityHidden(true)
+        .frame(width: rowWidth, height: 30)
+        .accessibilityElement()
+        .accessibilityLabel("第 \(index % max(1, count) + 1) 页，共 \(count) 页")
+    }
+
+    private func page(at x: CGFloat, width: CGFloat) -> Int {
+        guard count > 0, width > 0 else { return 0 }
+        let ratio = min(max(x / width, 0), 0.9999)
+        return min(count - 1, Int(ratio * CGFloat(count)))
     }
 }

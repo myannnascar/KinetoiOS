@@ -626,7 +626,9 @@ struct PlayerView: View {
                         .foregroundStyle(.white.opacity(0.7))
                     HStack(spacing: 6) {
                         if let nextEpisode {
-                            Text(nextEpisode.name)
+                            // Show the code as well: the auto-advance can now cross
+                            // into another season, where the bare title is ambiguous.
+                            Text(upNextLabel(nextEpisode))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
@@ -655,7 +657,7 @@ struct PlayerView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.white.opacity(0.7))
             } else {
-                Text("本集已播完")
+                Text(finishedTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                 Button("关闭") { seriesFinished = false }
@@ -668,6 +670,11 @@ struct PlayerView: View {
         .padding(.vertical, 8)
         .background(Color.black.opacity(0.68), in: Capsule())
         .overlay { Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5) }
+    }
+
+    private func upNextLabel(_ episode: JFItem) -> String {
+        if let code = MediaFormat.episodeCode(episode) { return "\(code) · \(episode.name)" }
+        return episode.name
     }
 
     // MARK: - Panels
@@ -1193,6 +1200,20 @@ struct PlayerView: View {
         return siblings[index + 1]
     }
 
+    /// The very last episode of the series (the queue is the whole series, so
+    /// this is a plain position check — no season/`EpisodeCount` arithmetic).
+    private var isSeriesFinalEpisode: Bool {
+        guard current.isEpisode, let index = siblingIndex else { return false }
+        return index >= siblings.count - 1
+    }
+
+    /// Copy shown once the file ends. "本剧已完结" only when there is genuinely
+    /// nothing after this episode; a movie or a broken queue just says so.
+    private var finishedTitle: String {
+        if !current.isEpisode { return "播放结束" }
+        return isSeriesFinalEpisode ? "本剧已完结" : "本集已播完"
+    }
+
     private var siblingIndex: Int? {
         siblings.firstIndex { $0.id == current.id }
     }
@@ -1487,9 +1508,30 @@ struct PlayerView: View {
     }
     #endif
 
+    /// The play queue is the *whole series*, not just the season that was tapped.
+    ///
+    /// Fetching one season made the last episode of a season a dead end: the
+    /// queue had no successor, so the old code either stopped or fell back to a
+    /// stale index and replayed S01E01. Omitting `seasonId` is the official way
+    /// to ask for every episode (OpenAPI: "Optional. Filter by season id."), and
+    /// the order is then the server's own numbering.
     private func fetchSiblings() async -> [JFItem] {
-        guard item.isEpisode, let seriesID = item.seriesId, let seasonID = item.seasonId else { return [] }
-        return (try? await client.episodes(seriesID: seriesID, seasonID: seasonID)) ?? []
+        guard item.isEpisode, let seriesID = item.seriesId else { return [] }
+        let all = (try? await client.episodes(seriesID: seriesID)) ?? []
+
+        let queue = all
+            // Season 0 is Jellyfin's bucket for specials. Extras are not part of
+            // the sequential run, so they never become "next episode".
+            .filter { ($0.parentIndexNumber ?? 1) > 0 }
+            .sorted {
+                ($0.parentIndexNumber ?? 0, $0.indexNumber ?? 0)
+                    < ($1.parentIndexNumber ?? 0, $1.indexNumber ?? 0)
+            }
+
+        // A special, or an item the list does not contain, gets no neighbours
+        // rather than a wrong one.
+        guard queue.contains(where: { $0.id == item.id }) else { return [item] }
+        return queue
     }
 
     private func play(_ target: JFItem) {
@@ -1527,6 +1569,13 @@ struct PlayerView: View {
             controller.fail("\(error)")
         }
         loading = false
+        // The queue spans the whole series, so a target is normally already in
+        // it. If it is not (a special, or a resumed episode the list skipped),
+        // rebuild it instead of leaving next/previous dead or pointing at the
+        // previous season's last episode.
+        if !siblings.isEmpty, siblingIndex == nil {
+            siblings = await fetchSiblings()
+        }
         prefetchNeighbours()
     }
 
@@ -1540,11 +1589,15 @@ struct PlayerView: View {
     }
 
     /// Auto-advance after the file ends (user request). The countdown can be
-    /// overridden, and an episode with no successor says so instead of spinning.
+    /// overridden. The queue spans the whole series, so the countdown also runs
+    /// for the last episode of a season and rolls into the next season. Only the
+    /// true final episode says "本剧已完结" and never restarts anything.
     private func scheduleNextEpisode() {
         hideTask?.cancel()
         showControls = true
         guard nextEpisode != nil else {
+            countdownTask?.cancel()
+            countdown = nil
             seriesFinished = true
             return
         }

@@ -155,11 +155,15 @@ struct JFClient: Sendable {
     ].joined(separator: ",")
 
     /// Episodes of one server-defined season. `seasonId` is an official query
-    /// parameter of GET /Shows/{seriesId}/Episodes (TvShowsController.cs).
-    func episodes(seriesID: String, seasonID: String) async throws -> [JFItem] {
-        let response: JFItemsResponse = try await get(
-            "/Shows/\(seriesID)/Episodes?seasonId=\(seasonID)&fields=\(Self.episodeFields)&enableImages=true"
-        )
+    /// parameter of GET /Shows/{seriesId}/Episodes (TvShowsController.cs), and
+    /// it is optional — OpenAPI 12.x: "Optional. Filter by season id." Passing
+    /// nil returns the whole series, which is how the player builds a queue that
+    /// crosses season boundaries instead of stopping at the last episode of the
+    /// current season.
+    func episodes(seriesID: String, seasonID: String? = nil) async throws -> [JFItem] {
+        var path = "/Shows/\(seriesID)/Episodes?fields=\(Self.episodeFields)&enableImages=true"
+        if let seasonID { path += "&seasonId=\(seasonID)" }
+        let response: JFItemsResponse = try await get(path)
         return response.items
     }
 

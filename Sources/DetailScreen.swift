@@ -31,6 +31,10 @@ struct DetailScreenView: View {
     let imageURL: (JFItem, ArtworkKind, Int) -> URL?
     var onBack: () -> Void = {}
     var onPlay: (JFItem) -> Void = { _ in }
+    /// Tapping an episode row opens that episode's own page (overview, still,
+    /// rating, previous/next). Playback only starts from *that* page, so picking
+    /// an episode never starts a stream by accident.
+    var onSelectEpisode: (JFItem) -> Void = { _ in }
     var onSeason: (String) -> Void = { _ in }
     var onRetry: () -> Void = {}
 
@@ -247,7 +251,7 @@ struct DetailScreenView: View {
                         EpisodeRow(
                             item: episode,
                             url: stillURL(episode),
-                            onTap: { onPlay(episode) }
+                            onTap: { onSelectEpisode(episode) }
                         )
                         if index < model.episodes.count - 1 {
                             Rectangle()
