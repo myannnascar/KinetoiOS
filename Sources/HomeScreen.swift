@@ -85,6 +85,11 @@ struct HomeScreenView: View {
             }
             .frame(width: width, height: height)
             .background(K.background)
+            // HIG `scroll-views` (2026-06-08): a scroll edge effect provides the
+            // separation between floating chrome and scrolling content. The
+            // system version adapts to whatever artwork scrolls behind it, which
+            // a fixed gradient cannot (it either darkens everything or nothing).
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .overlay(alignment: .top) { chrome(width: width, topInset: top) }
             .refreshable { await onRefresh() }
             .task(id: rotationKey) { await rotateHero() }
@@ -408,15 +413,6 @@ struct HomeScreenView: View {
             Spacer(minLength: 0)
         }
         .padding(.top, topInset)
-        .background(alignment: .top) {
-            LinearGradient(
-                colors: [K.background.opacity(0.92), K.background.opacity(0.55), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: topInset + 150)
-            .allowsHitTesting(false)
-        }
     }
 
     /// An account menu, not a centred dialog: HIG `menus.md` describes a menu as
@@ -443,8 +439,7 @@ struct HomeScreenView: View {
                 .font(.system(size: 18, weight: .regular))
                 .foregroundStyle(K.text)
                 .frame(width: 44, height: 44)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                .glassEffect(.clear, in: Circle())
                 .contentShape(Circle())
         }
         .menuOrder(.fixed)
@@ -574,5 +569,5 @@ struct DotPager: View {
 enum BuildInfo {
     static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     /// Bumped by hand for every delivered build.
-    static let stamp = "2026-12-06.6"
+    static let stamp = "2026-12-06.7"
 }

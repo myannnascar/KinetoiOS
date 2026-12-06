@@ -222,6 +222,9 @@ struct PlayerView: View {
             controller.stop()
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showControls)
+        // iOS interaction texture: the system's own haptic for state changes.
+        .sensoryFeedback(.impact(weight: .light), trigger: controller.isPaused)
+        .sensoryFeedback(.selection, trigger: panel)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: controller.hasFrame)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: panel)
     }
@@ -317,11 +320,8 @@ struct PlayerView: View {
         // re-composites the material every frame and stutters; the system's
         // `.materialize` transition is GPU-optimized and brief.
         let content = controlsContent(width: width, height: height)
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) { content }
-        } else {
-            content
-        }
+        // iOS 27 baseline: the container is always there, no availability branch.
+        GlassEffectContainer(spacing: 8) { content }
     }
 
     @ViewBuilder
@@ -1782,35 +1782,18 @@ struct GlassCapsuleShape: ViewModifier {
     private static let cornerRadius: CGFloat = 18
 
     func body(content: Content) -> some View {
-        Group {
-            if #available(iOS 26.0, *) {
-                // HIG materials.md: use the *regular* variant "when components
-                // have a significant amount of text, such as ... popovers" —
-                // it blurs and adjusts background luminosity for legibility.
-                // `.clear` is for components with little or no text over media;
-                // on this text-heavy list it washed the labels out.
-                content
-                    .glassEffect(
-                        .regular,
-                        in: RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-                    )
-                    // System-owned add/remove animation for the glass material.
-                    // This is what keeps the chip tap responsive (no per-frame
-                    // re-compositing from a custom transform transition).
-                    .glassEffectTransition(.materialize)
-            } else {
-                content
-                    .background(
-                        RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
-                    }
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+        // HIG `materials`: the *regular* variant is for capsules carrying text
+        // ("when components have a significant amount of text"); `.clear` would
+        // wash these labels out over video. iOS 27 baseline — no fallback.
+        content
+            .glassEffect(
+                .regular,
+                in: RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+            )
+            // System-owned add/remove animation for the glass material: keeps the
+            // chip tap responsive instead of re-compositing per frame.
+            .glassEffectTransition(.materialize)
+            .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
     }
 }
 

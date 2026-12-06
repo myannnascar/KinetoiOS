@@ -31,19 +31,34 @@ enum Screen {
     /// like the Dynamic Island don't obstruct content and controls").
     static var insets: EdgeInsets {
         #if os(iOS)
-        guard let safe = window?.safeAreaInsets else { return EdgeInsets() }
-        return EdgeInsets(top: safe.top, leading: safe.left, bottom: safe.bottom, trailing: safe.right)
+        guard let window else { return EdgeInsets() }
+        // Rotation is the only thing that changes these; recompute then, not on
+        // every read (the player alone reads them ten times per body pass).
+        let size = window.bounds.size
+        if size != cachedSize, let safe = Optional(window.safeAreaInsets) {
+            cachedSize = size
+            cachedInsets = EdgeInsets(top: safe.top, leading: safe.left, bottom: safe.bottom, trailing: safe.right)
+        }
+        return cachedInsets
         #else
         return EdgeInsets()
         #endif
     }
 
     #if os(iOS)
+    /// Cached key window: resolving it walks `connectedScenes` every time.
+    private static weak var cachedWindow: UIWindow?
+    private static var cachedSize: CGSize = .zero
+    private static var cachedInsets = EdgeInsets()
+
     private static var window: UIWindow? {
-        UIApplication.shared.connectedScenes
+        if let cachedWindow, cachedWindow.isKeyWindow { return cachedWindow }
+        let found = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
             .first { $0.isKeyWindow }
+        cachedWindow = found
+        return found
     }
     #endif
 }
@@ -91,41 +106,42 @@ extension Color {
 
 // MARK: - Materials
 
-/// Blurred material + hairline. Chrome and small chips only.
+/// Floating chrome uses **Liquid Glass**, not a standard material.
+///
+/// HIG `materials` (2025-09-09): "Apple platforms feature two types of materials:
+/// Liquid Glass, and standard materials… Liquid Glass forms a distinct functional
+/// layer for controls and navigation elements… **Don't use Liquid Glass in the
+/// content layer.**" Chrome is that functional layer, so every floating surface
+/// here is Liquid Glass; standard materials stay for content.
+///
+/// The app's minimum is iOS 27.2 (project rule 2026-12-05), so these use the
+/// iOS 26+ API directly — no availability fallbacks, by project rule.
 struct GlassSurface: ViewModifier {
     var radius: CGFloat = K.radiusCard
-    var edge: CGFloat = 0.14
 
     func body(content: Content) -> some View {
         content
-            .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(.ultraThinMaterial)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(edge), lineWidth: 0.6)
-            }
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
 struct GlassCapsule: ViewModifier {
-    var edge: CGFloat = 0.16
+    /// `regular` blurs and adjusts background luminosity, for capsules that carry
+    /// text (HIG: use regular "when components have a significant amount of text").
+    var variant: Glass = .regular
 
     func body(content: Content) -> some View {
-        content
-            .background(Capsule().fill(.ultraThinMaterial))
-            .overlay { Capsule().strokeBorder(Color.white.opacity(edge), lineWidth: 0.6) }
+        content.glassEffect(variant, in: Capsule())
     }
 }
 
 extension View {
-    func glassSurface(radius: CGFloat = K.radiusCard, edge: CGFloat = 0.14) -> some View {
-        modifier(GlassSurface(radius: radius, edge: edge))
+    func glassSurface(radius: CGFloat = K.radiusCard) -> some View {
+        modifier(GlassSurface(radius: radius))
     }
 
-    func glassCapsule(edge: CGFloat = 0.16) -> some View {
-        modifier(GlassCapsule(edge: edge))
+    func glassCapsule(variant: Glass = .regular) -> some View {
+        modifier(GlassCapsule(variant: variant))
     }
 }
 
@@ -205,8 +221,10 @@ struct IconButton: View {
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(K.text)
                 .frame(width: 44, height: 44)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                // `clear` is the variant HIG reserves for components that float
+                // over visually rich backgrounds; the blur variants would haze
+                // the artwork they sit on.
+                .glassEffect(.clear, in: Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -259,16 +277,19 @@ struct ProgressLine: View {
     var color: Color = K.accent
     var height: CGFloat = 3
 
+    /// No `GeometryReader`: one of these sits in every poster card and every
+    /// episode row, and a greedy geometry reader per cell is pure layout cost for
+    /// a bar that only needs a horizontal scale.
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.24))
-                Capsule().fill(color)
-                    .frame(width: max(0, min(1, fraction)) * geo.size.width)
-            }
+        Capsule()
+            .fill(Color.white.opacity(0.24))
+            .frame(maxWidth: .infinity)
             .frame(height: height)
-        }
-        .frame(height: height)
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(color)
+                    .scaleEffect(x: min(1, max(0, fraction)), anchor: .leading)
+            }
     }
 }
 

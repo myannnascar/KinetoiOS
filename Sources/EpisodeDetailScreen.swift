@@ -290,8 +290,7 @@ struct EpisodeDetailScreenView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(K.text)
                 .frame(width: 44, height: 44)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                .glassEffect(.clear, in: Circle())
         }
         .buttonStyle(.plain)
         .padding(.leading, 12)

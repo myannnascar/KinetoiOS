@@ -408,7 +408,9 @@ struct InfoRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Text(title)
                 .font(.caption)
-                .foregroundStyle(K.textFaint)
+                // was `textFaint` (white 38%): ~3.2:1 at 11pt, under the 4.5:1
+                // small-text contrast target.
+                .foregroundStyle(K.textMuted)
                 .frame(width: 48, alignment: .leading)
             Text(value)
                 .font(.footnote)
