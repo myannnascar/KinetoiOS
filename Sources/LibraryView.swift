@@ -9,7 +9,6 @@ struct LibraryView: View {
     @State private var model = HomeModel()
     @State private var detailItem: JFItem?
     @State private var collection: JFLibraryView?
-    @State private var playing: JFItem?
     @State private var searchPresented = false
 
     var body: some View {
@@ -20,9 +19,9 @@ struct LibraryView: View {
                 accountName: state.userName,
                 serverName: state.serverHost,
                 onPlay: { item in
-                    // Resolve the stream while the sheet is animating in.
+                    // Resolve the stream while the modal animates in.
                     PlaybackPreflight.shared.prefetch(item, client: client)
-                    playing = item
+                    PlayerCenter.shared.play(item, client: client)
                 },
                 onOpen: { detailItem = $0 },
                 onShowAll: { collection = $0 },
@@ -46,15 +45,6 @@ struct LibraryView: View {
             .navigationDestination(item: $collection) { view in
                 CollectionView(view: view, client: client)
             }
-            #if os(iOS)
-            .background(
-                PlayerPresenter(item: $playing, client: client) { playing = nil }
-            )
-            #else
-            .fullScreenCover(item: $playing) { item in
-                PlayerView(item: item, client: client)
-            }
-            #endif
             .sheet(isPresented: $searchPresented) {
                 SearchView(client: client) { item in
                     searchPresented = false

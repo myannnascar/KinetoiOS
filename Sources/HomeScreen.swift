@@ -104,6 +104,11 @@ struct HomeScreenView: View {
         ZStack(alignment: .bottomLeading) {
             artworkLayer(width: width, height: height)
 
+            // Both gradients are decoration: without `allowsHitTesting(false)`
+            // they are the topmost views under a finger and swallow every touch,
+            // so the paging gesture below never receives one. This is why the
+            // hero did not swipe at all (the dots worked because they sit above
+            // the gradients in their own row).
             LinearGradient(
                 stops: [
                     .init(color: K.background.opacity(0.72), location: 0),
@@ -115,12 +120,14 @@ struct HomeScreenView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
+            .allowsHitTesting(false)
 
             LinearGradient(
                 colors: [Color.black.opacity(0.42), .clear],
                 startPoint: .leading,
                 endPoint: .center
             )
+            .allowsHitTesting(false)
 
             ZStack(alignment: .bottomLeading) {
                 if let hero = currentHero {
@@ -138,6 +145,10 @@ struct HomeScreenView: View {
         }
         .frame(width: width, height: height)
         .clipped()
+        // The paging gesture belongs to the whole hero (the common ancestor of
+        // artwork, gradients and copy), not to the artwork layer alone.
+        .contentShape(Rectangle())
+        .simultaneousGesture(heroSwipe(width: width))
     }
 
     private func artworkLayer(width: CGFloat, height: CGFloat) -> some View {
@@ -177,8 +188,6 @@ struct HomeScreenView: View {
         .offset(x: -CGFloat(page) * width + heroDrag)
         .frame(width: width, height: height, alignment: .leading)
         .clipped()
-        .contentShape(Rectangle())
-        .simultaneousGesture(heroSwipe(width: width))
     }
 
     private func heroArtwork(_ hero: HeroItem, width: CGFloat, height: CGFloat) -> some View {
@@ -422,6 +431,10 @@ struct HomeScreenView: View {
             if !serverName.isEmpty {
                 Text(serverName)
             }
+            Divider()
+            // Which build is installed — a screenshot of this menu is proof of
+            // what was actually tested.
+            Text("版本 \(BuildInfo.version)（\(BuildInfo.stamp)）")
             Divider()
             Button("退出登录", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                 onSignOut()

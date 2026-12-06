@@ -13,7 +13,6 @@ struct DetailView: View {
     let client: JFClient
 
     @State private var model: DetailModel
-    @State private var playing: JFItem?
     /// Level three: one episode's own page. Wrapped in its own route type so it
     /// does not register a second `JFItem` destination on the same stack (the
     /// home screen already owns that type and SwiftUI resolves destinations by
@@ -57,15 +56,6 @@ struct DetailView: View {
                 onPlay: { episode in playNow(episode) }
             )
         }
-        #if os(iOS)
-        .background(
-            PlayerPresenter(item: $playing, client: client) { playing = nil }
-        )
-        #else
-        .fullScreenCover(item: $playing) { episode in
-            PlayerView(item: episode, client: client)
-        }
-        #endif
         .task { await load() }
         #if os(iOS)
         .enableEdgeBackGesture()
@@ -94,7 +84,7 @@ struct DetailView: View {
     /// page, so the stream is always prefetched before the player appears.
     private func playNow(_ episode: JFItem) {
         PlaybackPreflight.shared.prefetch(episode, client: client)
-        playing = episode
+        PlayerCenter.shared.play(episode, client: client)
     }
 
     private func load() async {

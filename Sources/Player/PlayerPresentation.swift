@@ -95,67 +95,82 @@ final class PlayerHostingController: UIHostingController<AnyView> {
 
 /// Presents `PlayerView` through `PlayerHostingController` so UIKit owns both
 /// the orientation rotation and the coordinated present/dismiss animations.
+///
+/// Mounted **once**, at the window root (`AppRootView`). It observes
+/// `PlayerCenter`, so any page — home, series, episode — only has to call
+/// `PlayerCenter.shared.play(_:client:)`; there is no per-page representable
+/// that could stop updating once another page is pushed over it.
 struct PlayerPresenter: UIViewControllerRepresentable {
-    @Binding var item: JFItem?
-    let client: JFClient
-    let onRequestClose: () -> Void
+    @ObservedObject var center: PlayerCenter
 
-    func makeCoordinator() -> Coordinator { Coordinator(onRequestClose: onRequestClose) }
+    func makeCoordinator() -> Coordinator { Coordinator(center: center) }
 
     func makeUIViewController(context: Context) -> UIViewController {
         UIViewController()
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
-        context.coordinator.onRequestClose = onRequestClose
-        // Present from the deepest visible controller, not from this embedded
-        // one. A page pushed later (e.g. the episode page) sits *above* this
-        // controller in the navigation stack, and presenting from a covered
-        // controller either defers the modal or shows it underneath the pushed
-        // page — which is why tapping Play on the episode page looked dead until
-        // the page was popped.
-        let existing = Self.presentedPlayer(from: uiViewController)
-        if let item, existing == nil {
-            let presenter = Self.topmostPresenter(from: uiViewController)
-            // Open the gate before presenting so the later landscape rotation
-            // is not intersected down to portrait.
-            OrientationGate.playerActive = true
-            let controller = PlayerHostingController(
-                rootView: AnyView(
-                    PlayerView(item: item, client: client) { context.coordinator.requestClose() }
-                )
-            )
-            controller.onRequestClose = onRequestClose
-            controller.presentationController?.delegate = context.coordinator
-            context.coordinator.presented = controller
-            // Present in portrait with a plain fade; only after the present
-            // transition completes do we request landscape. UIKit animates the
-            // 90° scene rotation (setNeedsUpdate... animates by default). Doing
-            // it mid-presentation is why M4-17 showed no animation at all.
-            presenter.present(controller, animated: true) { [weak controller] in
-                Task { @MainActor in
-                    guard let controller, !controller.isBeingDismissed,
-                          !controller.didRequestClose else { return }
-                    controller.setPlayerOrientation(.landscapeRight)
-                    // Let the 90° rotation settle, then tell PlayerView it is
-                    // safe to create the mpv surface in landscape geometry.
-                    try? await Task.sleep(for: .milliseconds(450))
-                    guard !controller.isBeingDismissed, !controller.didRequestClose else { return }
-                    NotificationCenter.default.post(name: OrientationController.landscapeReadyNotification, object: nil)
-                }
+        attemptPresentation(from: uiViewController, coordinator: context.coordinator, attempt: 0)
+    }
+
+    /// Present, or dismiss when the center cleared the item. A modal cannot be
+    /// presented while a page transition is in flight — UIKit silently drops the
+    /// request — and dropping it would leave the player invisible forever, so the
+    /// attempt is retried a few times instead.
+    private func attemptPresentation(
+        from uiViewController: UIViewController,
+        coordinator: Coordinator,
+        attempt: Int
+    ) {
+        guard let item = center.item, let client = center.client else {
+            if let presented = coordinator.presented,
+               presented === Self.presentedPlayer(from: uiViewController),
+               !presented.isBeingDismissed, !presented.didRequestClose {
+                // State cleared without the close button: rotate back, then dismiss.
+                presented.didRequestClose = true
+                presented.rotateToPortraitThenDismiss()
             }
-        } else if item == nil,
-                  let presented = Self.presentedPlayer(from: uiViewController),
-                  // Only the presenter that owns the modal may tear it down.
-                  // Several screens carry a `PlayerPresenter` (home and detail),
-                  // and a presenter with a nil item must not close a player that
-                  // another screen opened.
-                  presented === context.coordinator.presented,
-                  !presented.isBeingDismissed, !presented.didRequestClose {
-            // SwiftUI state cleared without the close button (e.g. parent pop):
-            // rotate back, then dismiss.
-            presented.didRequestClose = true
-            presented.rotateToPortraitThenDismiss()
+            return
+        }
+
+        guard Self.presentedPlayer(from: uiViewController) == nil else { return }
+
+        let presenter = Self.topmostPresenter(from: uiViewController)
+        guard presenter.view.window != nil, presenter.transitionCoordinator == nil else {
+            guard attempt < 6 else { return }
+            Task { @MainActor [weak uiViewController] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard let uiViewController, self.center.item != nil else { return }
+                self.attemptPresentation(from: uiViewController, coordinator: coordinator, attempt: attempt + 1)
+            }
+            return
+        }
+
+        // Open the gate before presenting so the later landscape rotation is not
+        // intersected down to portrait.
+        OrientationGate.playerActive = true
+        let controller = PlayerHostingController(
+            rootView: AnyView(
+                PlayerView(item: item, client: client) { coordinator.requestClose() }
+            )
+        )
+        controller.onRequestClose = { coordinator.requestClose() }
+        controller.presentationController?.delegate = coordinator
+        coordinator.presented = controller
+        // Present in portrait with a plain fade; only after the present
+        // transition completes do we request landscape. UIKit animates the 90°
+        // scene rotation (setNeedsUpdate... animates by default).
+        presenter.present(controller, animated: true) { [weak controller] in
+            Task { @MainActor in
+                guard let controller, !controller.isBeingDismissed,
+                      !controller.didRequestClose else { return }
+                controller.setPlayerOrientation(.landscapeRight)
+                // Let the 90° rotation settle, then tell PlayerView it is safe to
+                // create the mpv surface in landscape geometry.
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !controller.isBeingDismissed, !controller.didRequestClose else { return }
+                NotificationCenter.default.post(name: OrientationController.landscapeReadyNotification, object: nil)
+            }
         }
     }
 
@@ -196,33 +211,32 @@ struct PlayerPresenter: UIViewControllerRepresentable {
         return nil
     }
 
-    /// Keeps SwiftUI's `item` in sync and drives the coordinated close.
+    /// Drives the coordinated close and mirrors the center's state.
     @MainActor
     final class Coordinator: NSObject, UIAdaptivePresentationControllerDelegate {
-        var onRequestClose: () -> Void
+        private let center: PlayerCenter
         weak var presented: PlayerHostingController?
 
-        init(onRequestClose: @escaping () -> Void) {
-            self.onRequestClose = onRequestClose
+        init(center: PlayerCenter) {
+            self.center = center
         }
 
         /// Close button: rotate back to portrait, then dismiss through UIKit.
         func requestClose() {
             guard let controller = presented, !controller.didRequestClose else {
                 OrientationGate.playerActive = false
-                onRequestClose()
+                center.close()
                 return
             }
             controller.didRequestClose = true
             controller.rotateToPortraitThenDismiss()
-            onRequestClose()
+            center.close()
         }
 
-        /// System-driven dismissal (e.g. edge swipe): restore the gate and
-        /// mirror the state back into SwiftUI.
+        /// System-driven dismissal: restore the gate and mirror the state back.
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
             OrientationGate.playerActive = false
-            onRequestClose()
+            center.close()
         }
     }
 }
