@@ -3,15 +3,25 @@ import SwiftUI
 #if os(iOS)
 import UIKit
 
-/// Keeps a leading-edge swipe-to-go-back interaction available on every page.
+/// Keeps the system's leading-edge swipe-to-go-back gesture working on every
+/// page.
 ///
-/// The system gesture itself is unusable in this app: with the navigation bar
-/// hidden, SwiftUI gives `interactivePopGestureRecognizer` a delegate whose
-/// `gestureRecognizerShouldBegin` returns false, and it re-installs that delegate
-/// on navigation changes — so simply enabling the recognizer (the previous
-/// version) or swapping its delegate is a race the app loses. This drives the
-/// same interaction with the same system recognizer class instead: a left-edge
-/// `UIScreenEdgePanGestureRecognizer` on the window that pops the visible page.
+/// Two facts drove this version:
+///
+/// 1. `UINavigationController.interactivePopGestureRecognizer` is documented as
+///    "the gesture recognizer that handles interactively popping the top view
+///    controller off the navigation stack when a person swipes from the leading
+///    screen edge", installed by the navigation controller on its own view.
+/// 2. SwiftUI's `NavigationStack` is driven by its bindings — `navigationDestination(item:)`
+///    documents "Programmatically update the binding to display or remove the
+///    view". A UIKit `popViewController(animated:)` changes the stack without
+///    touching that binding, so the two disagree and SwiftUI can present an
+///    empty page on the next reconcile. That is why the previous version drove
+///    `popViewController` itself and produced an occasional blank page.
+///
+/// So this version only *enables* the system interaction (which SwiftUI keeps in
+/// sync) instead of performing pops on its own. Worst case it does nothing — it
+/// can no longer create a phantom page.
 struct EdgeBackGesture: ViewModifier {
     func body(content: Content) -> some View {
         content.background {
@@ -27,44 +37,41 @@ struct EdgeBackGesture: ViewModifier {
 final class EdgeBack: NSObject {
     static let shared = EdgeBack()
 
-    private weak var navigation: UINavigationController?
-    private var edgePan: UIScreenEdgePanGestureRecognizer?
+    private let popDelegate = EdgePopDelegate()
 
     func install() {
-        guard let nav = Self.findNavigation(), let window = Self.window() else { return }
-        navigation = nav
-        // SwiftUI already disabled the system recognizer; keep it that way so a
-        // single swipe can never pop twice.
-        nav.interactivePopGestureRecognizer?.isEnabled = false
-
-        guard edgePan == nil else { return }
-        let gesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
-        gesture.edges = .left
-        gesture.cancelsTouchesInView = false
-        gesture.delegate = SimultaneousRecognition.shared
-        window.addGestureRecognizer(gesture)
-        edgePan = gesture
+        guard let nav = Self.findNavigation() else { return }
+        configure(nav)
+        // SwiftUI installs its own delegate when it hides the navigation bar, and
+        // can install it again after a push. Re-assert for a moment instead of
+        // racing once at appear time.
+        for delay in [120, 350, 800] {
+            Task { @MainActor [weak nav] in
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard let nav, nav.view.window != nil else { return }
+                EdgeBack.shared.configure(nav)
+            }
+        }
     }
 
-    @objc private func handleEdgePan(_ gesture: UIScreenEdgePanGestureRecognizer) {
-        guard gesture.state == .ended,
-              let nav = navigation,
-              nav.viewControllers.count > 1,
-              nav.transitionCoordinator == nil
-        else { return }
-        let translation = gesture.translation(in: gesture.view).x
-        let velocity = gesture.velocity(in: gesture.view).x
-        guard translation > 70 || velocity > 600 else { return }
-        nav.popViewController(animated: true)
+    /// Enable the system recognizer and give it a delegate whose only rule is
+    /// "is there anything to pop" — at the root page it declines, so the stack
+    /// can never be wedged.
+    func configure(_ nav: UINavigationController) {
+        guard let gesture = nav.interactivePopGestureRecognizer else { return }
+        gesture.isEnabled = true
+        if gesture.delegate !== popDelegate {
+            popDelegate.navigation = nav
+            gesture.delegate = popDelegate
+        }
     }
 
     // MARK: Lookup
 
     /// SwiftUI's navigation controller is a **child** of the window's root hosting
-    /// controller — it is neither an ancestor nor in the presentation chain. The
-    /// old lookup walked parent + presented only, so it never found a controller
-    /// and the gesture was never installed at all (that is why no page could be
-    /// swiped back since M4-16).
+    /// controller — neither an ancestor nor in the presentation chain. The old
+    /// lookup walked parent + presented only, so it never found a controller and
+    /// nothing was ever enabled.
     private static func findNavigation() -> UINavigationController? {
         guard let root = window()?.rootViewController else { return nil }
         var queue: [UIViewController] = [root]
@@ -87,21 +94,18 @@ final class EdgeBack: NSObject {
     }
 }
 
-/// The edge pan must not take touches away from scrolling or from buttons.
+/// Only rule: is there anything to pop. At the root page it declines.
 @MainActor
-final class SimultaneousRecognition: NSObject, @preconcurrency UIGestureRecognizerDelegate {
-    static let shared = SimultaneousRecognition()
+final class EdgePopDelegate: NSObject, @preconcurrency UIGestureRecognizerDelegate {
+    weak var navigation: UINavigationController?
 
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
-    ) -> Bool {
-        true
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        (navigation?.viewControllers.count ?? 0) > 1
     }
 }
 
 extension View {
-    /// Keeps the edge-swipe back interaction available on this screen.
+    /// Keeps the system edge-swipe back gesture available on this screen.
     func enableEdgeBackGesture() -> some View {
         modifier(EdgeBackGesture())
     }

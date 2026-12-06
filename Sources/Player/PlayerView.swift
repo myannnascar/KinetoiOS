@@ -131,10 +131,10 @@ struct PlayerView: View {
                 // the settings capsule (HIG popovers.md: one popover at a
                 // time; a distinct task gets its own surface).
                 if showMediaInfo {
-                    mediaInfoCard(maxHeight: size.height - Screen.topInset - 70)
+                    mediaInfoCard(maxHeight: size.height - max(safe.top, 6) - 70)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(.leading, 16)
-                        .padding(.top, Screen.topInset + 46)
+                        .padding(.leading, 12 + safe.leading)
+                        .padding(.top, max(safe.top, 6) + 46)
                         .transition(
                             reduceMotion
                                 ? AnyTransition.identity
@@ -146,12 +146,22 @@ struct PlayerView: View {
                 if countdown != nil || seriesFinished {
                     upNextPill
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, Screen.topInset + 64)
+                        .padding(.top, max(safe.top, 6) + 64)
                 }
 
                 if needsLoadingPill {
                     loadingPill
                 }
+
+                // Keeps MPVolumeView's slider alive for the volume gesture: it only
+                // tracks the system volume while it is part of the hierarchy.
+                #if os(iOS)
+                SystemVolume.shared.host
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                #endif
 
                 if let message = controller.errorMessage {
                     errorPill(message)
@@ -166,7 +176,10 @@ struct PlayerView: View {
             readyFlag = true
         }
         #endif
-        .task { await begin() }
+        .task {
+            SystemVolume.shared.refresh()
+            await begin()
+        }
         .onChange(of: controller.ready) { _, ready in
             // The native sample-buffer renderer exists by the time mpv reports
             // playback ready, so retry the bridge attachment here as well.
@@ -256,6 +269,10 @@ struct PlayerView: View {
         return nil
     }
 
+    /// One source for every chrome offset in the player. Read per evaluation, so
+    /// a rotation updates top bar, bottom block, pills and card together.
+    private var safe: EdgeInsets { Screen.insets }
+
     private var needsLoadingPill: Bool {
         controller.errorMessage == nil
             && !controller.finished
@@ -328,7 +345,7 @@ struct PlayerView: View {
                 // trailing so it stays near its source (HIG popovers.md).
                 panelLayer(panel, width: width, height: height)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.trailing, 16)
+                    .padding(.trailing, 16 + safe.trailing)
                     .padding(.bottom, 6)
             }
             bottomBar
@@ -352,9 +369,12 @@ struct PlayerView: View {
 
             barButton(landscape ? "rectangle.portrait" : "rectangle", label: "切换横竖屏") { toggleOrientation() }
         }
-        .padding(.horizontal, 8)
-        .padding(.top, Screen.topInset)
-        .frame(height: 44 + Screen.topInset)
+        // All four edges: in landscape the island eats the leading side, not the
+        // top, so a top-only inset puts the close button under the hardware.
+        .padding(.leading, 8 + safe.leading)
+        .padding(.trailing, 8 + safe.trailing)
+        .padding(.top, max(safe.top, 6))
+        .frame(height: 44 + max(safe.top, 6))
     }
 
     /// "HEVC · 1920×1080 · 60FPS · 硬解 VideoToolbox" — codec facts from the
@@ -370,7 +390,8 @@ struct PlayerView: View {
                 .lineLimit(1)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 16 + safe.leading)
+        .padding(.trailing, 16 + safe.trailing)
         .frame(height: 18)
         .allowsHitTesting(false)
     }
@@ -446,8 +467,9 @@ struct PlayerView: View {
                 .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, max(10, Screen.bottomInset + 4))
+        .padding(.leading, 16 + safe.leading)
+        .padding(.trailing, 16 + safe.trailing)
+        .padding(.bottom, max(10, safe.bottom + 4))
     }
 
     private func chip(_ title: String?, _ system: String, action: @escaping () -> Void) -> some View {
@@ -610,9 +632,10 @@ struct PlayerView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(Color.red.opacity(0.72), in: Capsule())
-            .padding(.horizontal, 24)
+            .padding(.leading, 24 + safe.leading)
+            .padding(.trailing, 24 + safe.trailing)
             .frame(maxHeight: .infinity, alignment: .bottom)
-            .padding(.bottom, 140)
+            .padding(.bottom, safe.bottom + 120)
             .allowsHitTesting(false)
     }
 
@@ -1112,7 +1135,11 @@ struct PlayerView: View {
                 if dragKind == nil {
                     let leftSide = value.startLocation.x < size.width / 2
                     dragKind = leftSide ? .brightness : .volume
-                    dragStart = leftSide ? Double(Brightness.value) * 100 : controller.volume
+                    // Volume is the *system* volume (no per-app volume on iOS);
+                    // read its live value so the gesture continues from where the
+                    // hardware buttons left it.
+                    SystemVolume.shared.refresh()
+                    dragStart = leftSide ? Double(Brightness.value) * 100 : SystemVolume.shared.level
                     hideTask?.cancel()
                     // A vertical drag wins over hold-to-boost: cancel any
                     // pending timer so adjusting brightness/volume never
@@ -1127,8 +1154,14 @@ struct PlayerView: View {
                     Brightness.value = CGFloat(next / 100)
                     hud = PlayerHUD(icon: "sun.max.fill", value: next, text: nil)
                 case .volume:
-                    controller.setVolume(next)
-                    hud = PlayerHUD(icon: next <= 0.5 ? "speaker.slash.fill" : "speaker.wave.2.fill", value: next, text: nil)
+                    // mpv's own gain stays at 100 so the system slider is the only
+                    // attenuation (otherwise the two multiply).
+                    let applied = SystemVolume.shared.set(next)
+                    hud = PlayerHUD(
+                        icon: next <= 0.5 ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                        value: next,
+                        text: applied ? nil : "请用音量键调整"
+                    )
                 case .none:
                     break
                 }

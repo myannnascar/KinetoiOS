@@ -24,6 +24,20 @@ enum Screen {
         #endif
     }
 
+    /// All four edges. In landscape the Dynamic Island and the rounded corners
+    /// intrude from the **sides**, so a player that only compensates top/bottom
+    /// puts its corner controls under system hardware (HIG layout.md: "Respecting
+    /// the safe area is essential to make sure system UI and hardware features
+    /// like the Dynamic Island don't obstruct content and controls").
+    static var insets: EdgeInsets {
+        #if os(iOS)
+        guard let safe = window?.safeAreaInsets else { return EdgeInsets() }
+        return EdgeInsets(top: safe.top, leading: safe.left, bottom: safe.bottom, trailing: safe.right)
+        #else
+        return EdgeInsets()
+        #endif
+    }
+
     #if os(iOS)
     private static var window: UIWindow? {
         UIApplication.shared.connectedScenes
