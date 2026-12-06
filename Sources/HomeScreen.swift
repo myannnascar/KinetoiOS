@@ -574,5 +574,5 @@ struct DotPager: View {
 enum BuildInfo {
     static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     /// Bumped by hand for every delivered build.
-    static let stamp = "2026-12-06.5"
+    static let stamp = "2026-12-06.6"
 }

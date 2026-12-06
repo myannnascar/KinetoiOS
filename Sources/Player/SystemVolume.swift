@@ -15,6 +15,15 @@ import UIKit
 /// `MPVPlayer.setVolume` had no audible effect here. The swipe therefore drives
 /// the system volume through the MPVolumeView slider (user decision 2026-12-05,
 /// 方案 A).
+///
+/// The hidden `MPVolumeView` is attached with plain UIKit, **not** through a
+/// `UIViewRepresentable`: Apple's `UIViewRepresentable` documentation says
+/// "SwiftUI fully controls the layout of the UIKit view's `center`, `bounds`,
+/// `frame`, and `transform` properties. Don't directly set these layout-related
+/// properties on the view managed by a `UIViewRepresentable` instance from your
+/// own code because that conflicts with SwiftUI and results in undefined
+/// behavior." A 1×1 hidden representable broke exactly there — assertion inside
+/// `UIViewRepresentable._makeView` (crash log `KinetoiOS-2026-12-06-140346.ips`).
 @MainActor
 final class SystemVolume: ObservableObject {
     static let shared = SystemVolume()
@@ -25,10 +34,27 @@ final class SystemVolume: ObservableObject {
     /// to use the hardware buttons instead of pretending to work.
     @Published private(set) var isAvailable = false
 
-    /// Must live in the player hierarchy — an `isHidden` view stops updating.
-    let host = VolumeHost()
-
+    private weak var volumeView: MPVolumeView?
     private weak var slider: UISlider?
+
+    /// Attach the invisible volume view to the player's window. Must stay in the
+    /// hierarchy and must not be `isHidden`, or its slider stops updating.
+    func install(in window: UIWindow) {
+        if let view = volumeView, view.window === window {
+            if slider == nil { resolveSlider() }
+            return
+        }
+
+        volumeView?.removeFromSuperview()
+        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        view.showsVolumeSlider = true
+        view.showsRouteButton = false
+        view.alpha = 0.01
+        view.isUserInteractionEnabled = false
+        window.addSubview(view)
+        volumeView = view
+        resolveSlider()
+    }
 
     func refresh() {
         level = Double(AVAudioSession.sharedInstance().outputVolume) * 100
@@ -48,7 +74,7 @@ final class SystemVolume: ObservableObject {
     }
 
     private func resolveSlider() {
-        guard let found = Self.findSlider(in: host.volumeView) else { return }
+        guard let found = Self.findSlider(in: volumeView) else { return }
         slider = found
         isAvailable = true
     }
@@ -65,25 +91,5 @@ final class SystemVolume: ObservableObject {
         }
         return nil
     }
-}
-
-/// Invisible `MPVolumeView` wrapper. Kept 1×1 and nearly transparent rather than
-/// hidden, because the slider only stays current while it is part of the view
-/// hierarchy.
-@MainActor
-final class VolumeHost: UIViewRepresentable {
-    private(set) weak var volumeView: MPVolumeView?
-
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
-        view.showsVolumeSlider = true
-        view.showsRouteButton = false
-        view.alpha = 0.01
-        view.isUserInteractionEnabled = false
-        volumeView = view
-        return view
-    }
-
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
 }
 #endif

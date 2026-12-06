@@ -153,16 +153,6 @@ struct PlayerView: View {
                     loadingPill
                 }
 
-                // Keeps MPVolumeView's slider alive for the volume gesture: it only
-                // tracks the system volume while it is part of the hierarchy.
-                #if os(iOS)
-                SystemVolume.shared.host
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
-                    .allowsHitTesting(false)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                #endif
-
                 if let message = controller.errorMessage {
                     errorPill(message)
                 }

@@ -74,6 +74,17 @@ final class PlayerHostingController: UIHostingController<AnyView> {
         .portrait
     }
 
+    /// Attach the invisible MPVolumeView to this window once the player owns it,
+    /// so the volume gesture can drive system volume. Plain UIKit: a
+    /// `UIViewRepresentable` for a 1×1 hidden slider crashed SwiftUI's
+    /// representable machinery (see `SystemVolume`).
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if let window = view.window {
+            SystemVolume.shared.install(in: window)
+        }
+    }
+
     /// Changing the mask + notifying the controller makes UIKit animate the
     /// scene rotation (default behaviour of setNeedsUpdate...).
     func setPlayerOrientation(_ mask: UIInterfaceOrientationMask) {
