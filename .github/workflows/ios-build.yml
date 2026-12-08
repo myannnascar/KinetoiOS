@@ -7,9 +7,9 @@ on:
 
 jobs:
   build:
-    # xcode-27 = self-hosted arm64 runner with Xcode 27.2 (already provisioned for
-    # the Kineto desktop iOS CI). Pure SwiftUI needs only the SDK, not device
-    # support, so a GitHub-hosted `macos-26` (Xcode 26.6) also works as fallback.
+    # xcode-27 = GitHub-hosted standard arm64 runner label (macOS 3 (M1)), with
+    # Xcode 27.2 preinstalled. Pure SwiftUI needs only the SDK, not device
+    # support, so `macos-26` (Xcode 26.6) also works as fallback.
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
