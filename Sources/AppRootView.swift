@@ -6,10 +6,27 @@ import SwiftUI
 final class AppState: ObservableObject {
     @Published var client: JFClient?
     @AppStorage("kineto.baseURL") var baseURL: String = ""
-    @AppStorage("kineto.deviceID") var deviceID: String = UUID().uuidString
     @AppStorage("kineto.token") var token: String = ""
     /// Last account name, so the home screen can label its account menu.
     @AppStorage("kineto.userName") var userName: String = ""
+
+    /// Stable per-installation device ID. `@AppStorage` only reflects a value
+    /// from `UserDefaults`; it does not promise to write its default back, so
+    /// seed it explicitly on first launch and keep it read-only afterwards.
+    private(set) var deviceID: String
+
+    private static let deviceIDKey = "kineto.deviceID"
+
+    init() {
+        let defaults = UserDefaults.standard
+        if let existing = defaults.string(forKey: Self.deviceIDKey), !existing.isEmpty {
+            deviceID = existing
+        } else {
+            let fresh = UUID().uuidString
+            defaults.set(fresh, forKey: Self.deviceIDKey)
+            deviceID = fresh
+        }
+    }
 
     /// Server host without scheme — the menu's second line.
     var serverHost: String {
@@ -28,8 +45,9 @@ final class AppState: ObservableObject {
         token = client.token ?? ""
     }
 
-    /// Return to the sign-in screen. The device ID is intentionally kept so
-    /// the server recognizes this installation on the next login.
+    /// Return to the sign-in screen. Clears only the account credentials;
+    /// the persisted device ID is intentionally kept so the server still
+    /// recognizes this installation on the next login.
     func logout() {
         client = nil
         token = ""
