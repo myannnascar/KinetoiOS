@@ -47,6 +47,20 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee build-archive.log
 
+      - name: Verify app bundle metadata (catch MissingBundleExecutable)
+        run: |
+          set -euo pipefail
+          APP="build/KinetoiOS.xcarchive/Products/Applications/KinetoiOS.app"
+          test -d "$APP"
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          echo "CFBundleExecutable=$EXE"
+          test -n "$EXE"
+          test -f "$APP/$EXE"
+          BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          echo "CFBundleIdentifier=$BID"
+          test "$BID" = "app.kineto.ios"
+          echo "Bundle metadata OK"
+
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
