@@ -48,6 +48,13 @@ struct PlayerView: View {
     @State private var techLine = ""
     @State private var rateApplied = false
     @State private var showDiagnostics = false
+    /// The system status bar is hidden during playback for immersion. HIG
+    /// `status-bars`: "Avoid permanently hiding the status bar" — mirror the
+    /// two things viewers miss most (time and battery) into the chrome, which
+    /// a single tap reveals, so they needn't leave the app to check either.
+    @State private var clockText = Date().formatted(date: .omitted, time: .shortened)
+    @State private var batteryLevel: Float = -1
+    @State private var batteryCharging = false
     /// Current video's technical + playback info, from Jellyfin's
     /// `itemDetail(id:)` (MediaStreams / UserData). Shown as a standalone card
     /// in the top-left corner, on demand.
@@ -83,6 +90,8 @@ struct PlayerView: View {
     @State private var countdown: Int?
     @State private var countdownTask: Task<Void, Never>?
     @State private var seriesFinished = false
+    /// One wake per minute for the clock only. Battery is notification-driven.
+    @State private var clockTask: Task<Void, Never>?
 
     init(item: JFItem, client: JFClient, onRequestClose: @escaping () -> Void = {}) {
         self.item = item
@@ -165,9 +174,27 @@ struct PlayerView: View {
         .onReceive(NotificationCenter.default.publisher(for: OrientationController.landscapeReadyNotification)) { _ in
             readyFlag = true
         }
+        // Apple `UIDevice.batteryLevelDidChangeNotification` /
+        // `batteryStateDidChangeNotification`: event-driven, so no polling
+        // timer wakes the CPU just to re-read a value that hasn't changed.
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
+            refreshBattery()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryStateDidChangeNotification)) { _ in
+            refreshBattery()
+        }
         #endif
         .task {
             SystemVolume.shared.refresh()
+            #if os(iOS)
+            // Apple: monitoring must be enabled before batteryLevel is valid
+            // and before level/state notifications are posted. Player is the
+            // only consumer, so turn it back off when the view goes away.
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            refreshBattery()
+            #endif
+            refreshClock()
+            startClockTicker()
             await begin()
         }
         .onChange(of: controller.ready) { _, ready in
@@ -214,6 +241,11 @@ struct PlayerView: View {
             boostPressTask?.cancel()
             pendingTap?.cancel()
             countdownTask?.cancel()
+            clockTask?.cancel()
+            clockTask = nil
+            #if os(iOS)
+            UIDevice.current.isBatteryMonitoringEnabled = false
+            #endif
             // No orientation call here: UIKit restores the presenting
             // controller's portrait as part of the modal dismiss animation.
             // Forcing it here is what made the underlying page flash in
@@ -373,17 +405,77 @@ struct PlayerView: View {
         let interpolation = controller.frameInterpolationEnabled ? "插帧 2×" : nil
         let parts = [techLine, controller.decoderLine, interpolation]
             .compactMap { $0 }.filter { !$0.isEmpty }
-        return HStack {
+        return HStack(spacing: 8) {
             Text(parts.isEmpty ? "直接播放" : parts.joined(separator: " · "))
                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.6))
                 .lineLimit(1)
-            Spacer(minLength: 0)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
+            deviceStatusReadout
+                .layoutPriority(1)
         }
         .padding(.leading, 16 + safe.leading)
         .padding(.trailing, 16 + safe.trailing)
         .frame(height: 18)
         .allowsHitTesting(false)
+    }
+
+    /// Wall clock + battery at the top-right of the chrome. The player hides
+    /// the system status bar (HIG `status-bars` allows this for full-screen
+    /// media), but the same guidance warns against hiding it permanently —
+    /// so the readout travels with the controls a tap brings back.
+    ///
+    /// Apple `UIDevice.batteryLevel`: 0.0…1.0, or –1.0 when monitoring is off;
+    /// `isBatteryMonitoringEnabled` must be true before reading, and the
+    /// level/state notifications likewise require it. Unknown is shown as
+    /// "—" rather than a fabricated percentage.
+    private var deviceStatusReadout: some View {
+        HStack(spacing: 8) {
+            Text(clockText)
+                .font(.caption2.weight(.medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.82))
+                .lineLimit(1)
+
+            if batteryLevel >= 0 {
+                HStack(spacing: 3) {
+                    Image(systemName: batterySymbol)
+                        .font(.caption2)
+                        .foregroundStyle(batteryCharging ? Color.green : Color.white.opacity(0.82))
+                    Text(batteryText)
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.82))
+                        .lineLimit(1)
+                    // HIG colour: never rely on colour alone to convey state.
+                    // A bolt symbol makes "charging" legible without colour.
+                    if batteryCharging {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(.green)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("时间 \(clockText)，电量 \(batteryText)")
+    }
+
+    private var batterySymbol: String {
+        guard batteryLevel >= 0 else { return "battery.100" }
+        switch batteryLevel {
+        case ..<0.06: return "battery.0"
+        case ..<0.30: return "battery.25"
+        case ..<0.55: return "battery.50"
+        case ..<0.80: return "battery.75"
+        default: return "battery.100"
+        }
+    }
+
+    private var batteryText: String {
+        guard batteryLevel >= 0 else { return "—" }
+        return "\(Int((batteryLevel * 100).rounded()))%"
     }
 
     private var bottomBar: some View {
@@ -1349,6 +1441,46 @@ struct PlayerView: View {
 
     private func timeLabel(_ seconds: Double) -> String {
         MediaFormat.clock(seconds)
+    }
+
+    // MARK: - Device status readout
+
+    /// `.shortened` follows the user's 12/24-hour preference and locale
+    /// instead of hard-coding a format.
+    private func refreshClock() {
+        clockText = Date().formatted(date: .omitted, time: .shortened)
+    }
+
+    /// Called only on entry and on the two system battery notifications —
+    /// never on a timer. Apple's Energy Efficiency Guide: "Timers prevent the
+    /// CPU from going to or staying in the idle state"; event notifications
+    /// are the recommended replacement for polling.
+    private func refreshBattery() {
+        #if os(iOS)
+        let device = UIDevice.current
+        batteryLevel = device.batteryLevel
+        batteryCharging = device.batteryState == .charging || device.batteryState == .full
+        #endif
+    }
+
+    /// The clock only has minute resolution, so sleep until the next minute
+    /// boundary instead of waking every second for an unchanged string.
+    /// Apple's guide: repeating timers should fire no more often than needed
+    /// and be stopped when the view leaves — both hold here.
+    private func startClockTicker() {
+        clockTask?.cancel()
+        clockTask = Task { @MainActor in
+            while !Task.isCancelled {
+                let now = Date()
+                let component = Calendar.current.dateComponents([.second, .nanosecond], from: now)
+                let remaining = 60 - Double(component.second ?? 0) - Double(component.nanosecond ?? 0) / 1_000_000_000
+                // SwiftUI views are structs: capturing `self` copies the view
+                // value, but @State storage is shared (same as boostPressTask).
+                try? await Task.sleep(for: .seconds(max(0.05, remaining)))
+                guard !Task.isCancelled else { return }
+                refreshClock()
+            }
+        }
     }
 
     // MARK: - Per-season track memory
