@@ -516,7 +516,9 @@ final class PlaybackController: ObservableObject {
 
         let client = self.client
         let session = self.session
-        let finalTicks = Self.ticks(position)
+        // Read mpv's live position instead of the 500ms-polled `position`
+        // snapshot so the final resume point is accurate to the moment of exit.
+        let finalTicks = Self.ticks(Self.seconds(player.position))
 
         // Ordered teardown: bypass + drop in-flight interpolation work BEFORE
         // mpv detaches its display layer. A deferred VideoToolbox completion
