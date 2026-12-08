@@ -48,6 +48,10 @@ struct PlayerView: View {
     @State private var techLine = ""
     @State private var rateApplied = false
     @State private var showDiagnostics = false
+    /// Developer telemetry (off by default). Backed by UserDefaults so the
+    /// switch and address survive a restart; see Telemetry.swift.
+    @State private var telemetryEnabled = Telemetry.shared.enabled
+    @State private var telemetryEndpoint = Telemetry.shared.endpoint
     /// The system status bar is hidden during playback for immersion. HIG
     /// `status-bars`: "Avoid permanently hiding the status bar" — mirror the
     /// two things viewers miss most (time and battery) into the chrome, which
@@ -929,6 +933,46 @@ struct PlayerView: View {
                 .tint(K.accent)
                 .padding(.horizontal, 14)
                 .frame(height: 40)
+
+                PanelDivider()
+
+                // Developer telemetry for acceptance tests. Off by default;
+                // the address is only used while the switch is on.
+                Toggle(isOn: Binding(
+                    get: { telemetryEnabled },
+                    set: { value in
+                        telemetryEnabled = value
+                        Telemetry.shared.enabled = value
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("遥测上报（开发用）")
+                            .font(.subheadline)
+                            .foregroundStyle(.white)
+                        Text("每 5 秒上报统计到本机地址")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.4))
+                    }
+                }
+                .tint(K.accent)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+
+                if telemetryEnabled {
+                    TextField("http://10.10.10.150:8899", text: Binding(
+                        get: { telemetryEndpoint },
+                        set: { value in
+                            telemetryEndpoint = value
+                            Telemetry.shared.endpoint = value
+                        }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    .font(.caption.monospacedDigit())
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
+                }
 
                 PanelDivider()
 

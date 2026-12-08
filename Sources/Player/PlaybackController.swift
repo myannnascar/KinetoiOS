@@ -709,6 +709,21 @@ final class PlaybackController: ObservableObject {
                         ticks: Self.ticks(position),
                         paused: player.isPaused
                     )
+                    // Optional developer telemetry (off by default, silent).
+                    // Read the bridge stats directly: `interpolationStats` is
+                    // nil while the user switch is off, but acceptance needs
+                    // to observe enqueueEvents in exactly that state.
+                    let t = Telemetry.shared
+                    if t.enabled {
+                        let s = SampleBufferInterpolationBridge.shared.stats.snapshot()
+                        t.send(
+                            enqueueEvents: s.enqueueEvents,
+                            lateCompletionCount: s.lateCompletionCount,
+                            timeouts: s.timeouts,
+                            interpolationEnabled: frameInterpolationEnabled,
+                            positionSeconds: position
+                        )
+                    }
                 }
             }
         }
