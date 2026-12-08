@@ -107,6 +107,9 @@ final class PlaybackController: ObservableObject {
     private var audioObserverTokens: [NSObjectProtocol] = []
     private var currentItemID: String?
     private var currentMediaSourceID: String?
+    /// External subtitle auto-selection is attempted once per source, only after
+    /// mpv reports playback ready (file loaded). See `autoSelectExternalSubtitleIfNeeded`.
+    private var autoSubtitleAttempted = false
 
     // MARK: - Audio interruption (iOS 27 lifecycle notifications)
     // Locking the screen deactivates the app's audio session. mpv then logs
@@ -122,6 +125,22 @@ final class PlaybackController: ObservableObject {
 
     func fail(_ message: String) {
         errorMessage = message
+    }
+
+    /// mpv logs a handful of HTTP/network messages at *error* level that it
+    /// always recovers from in-process. They must not become a permanent red
+    /// error pill — that made a normally playing video look broken to the user
+    /// after every pause/resume. Keep this list tight and explicit: anything
+    /// not matched here still reaches the error UI, so real failures stay
+    /// visible.
+    ///
+    /// Official basis: FFmpeg `libavformat/http.c` emits "Stream ends
+    /// prematurely at %ld, should be %ld" when a response ends before
+    /// Content-Length; mpv/lavf reconnects via Range and continues (FFmpeg
+    /// trac ticket #9429). Jellyfin `/Videos/{id}/stream?Static=true` is such
+    /// a fixed-length HTTP stream.
+    private static func isRecoverableStreamLog(_ text: String) -> Bool {
+        text.contains("Stream ends prematurely")
     }
 
     init() {
@@ -142,6 +161,17 @@ final class PlaybackController: ObservableObject {
             // are a separate typed channel (lastError/state.error) shown by
             // the status pump.
             guard message.prefix != "ffmpeg/video" else { return }
+            // HTTP demuxer messages such as "Stream ends prematurely at N,
+            // should be M" are emitted at AV_LOG_ERROR by FFmpeg's http
+            // protocol when a server closes a connection before the declared
+            // Content-Length is fully read. This is a *recoverable* condition:
+            // mpv/lavf reconnects with a Range request and resumes at the same
+            // byte offset (FFmpeg trac #9429). It is especially common when a
+            // Jellyfin Static stream is paused/resumed — the server drops the
+            // idle connection while paused, then mpv reopens it. The picture
+            // keeps playing, so surfacing it as a red error pill is misleading.
+            // Genuine failures still arrive via state.error (state == .failed).
+            guard !Self.isRecoverableStreamLog(message.message) else { return }
             if message.level == .error || message.level == .fatal {
                 self.errorMessage = "mpv: \(message.message)"
             }
@@ -322,6 +352,7 @@ final class PlaybackController: ObservableObject {
         interruptionPosition = 0
         hasFrame = false
         decoderLine = nil
+        autoSubtitleAttempted = false
         // New source = new frame-interpolation generation. No old frame may
         // survive into this playback period.
         SampleBufferInterpolationBridge.shared.invalidate()
@@ -332,13 +363,14 @@ final class PlaybackController: ObservableObject {
         player.load(url, playAutomatically: true, startTime: .seconds(max(0, startSeconds)))
         isPaused = false
 
-        // Auto-select the first external Chinese subtitle if mpv has no embedded
-        // track; the user can still change it from the subtitle menu.
+        // Auto-select the first external subtitle is driven by the status pump
+        // on the first `ready` edge (see `autoSubtitleAttempted`). A fixed
+        // 600ms sleep used to fire while the file was still loading or while a
+        // resume/seek was in flight; MPVUI executes `sub-add` only when the
+        // file is loaded, so the command failed with "error running command".
         Task { [weak self] in
             guard let self else { return }
             try? await client.reportStart(session: session, ticks: Self.ticks(startSeconds))
-            try? await Task.sleep(for: .milliseconds(600))
-            self.autoSelectExternalSubtitleIfNeeded()
         }
         startPump()
     }
@@ -521,22 +553,39 @@ final class PlaybackController: ObservableObject {
             while let self, !Task.isCancelled {
                 let state = player.state
                 var text = "state=\(Self.stateLabel(state)) ready=\(player.isPlaybackReady)"
-                if let error = player.lastError ?? state.error {
-                    text += " err=\(error.message)"
-                    // During a system audio interruption (screen lock) mpv
-                    // reports device errors that are not actionable; showing
-                    // them produced a stuck error pill after unlocking.
-                    // `error` here is MPVPlayerError (END_FILE/load/playback
-                    // failures), never a libavcodec log line — decoder
-                    // diagnostics are filtered at the logHandler instead.
-                    if !audioInterrupted { errorMessage = error.message }
+                // Only a *fatal* failure is a persistent red error pill.
+                // MPVUI writes every error event into `lastError`, including
+                // the non-fatal ones it explicitly publishes with
+                // `fatal: false` (sub-add failures, seek errors, event queue
+                // overflow). Reading `lastError` first — as the old code did —
+                // turned a recoverable subtitle/HTTP hiccup into a stuck error
+                // message after every pause/resume. `state.error` is non-nil
+                // only for `state == .failed`, i.e. playback cannot continue;
+                // that is the one condition the pill is meant for.
+                // Non-fatal errors stay in `statusText` for diagnostics.
+                if let fatal = state.error {
+                    text += " err=\(fatal.message)"
+                    if !audioInterrupted { errorMessage = fatal.message }
+                } else if let nonFatal = player.lastError {
+                    text += " err=\(nonFatal.message)"
                 }
                 // Only publish real changes: @Published fires on every assignment,
                 // and this pump runs twice a second. Re-publishing identical
                 // values re-evaluated the whole player body — including the video
                 // view's ancestor chain — for nothing.
                 assign(\.statusText, text)
-                assign(\.ready, player.isPlaybackReady)
+                let isReady = player.isPlaybackReady
+                assign(\.ready, isReady)
+                // Auto-select an external subtitle only once the file is fully
+                // loaded. MPVUI's `sub-add` runs only when `isFileLoaded` is
+                // true; calling it earlier (the old fixed 600ms timer) failed
+                // with "error running command" on slow loads and on any
+                // pause/resume or seek that overlapped the timer. `ready` is
+                // the pump's proxy for that loaded state.
+                if isReady, !self.autoSubtitleAttempted {
+                    self.autoSubtitleAttempted = true
+                    self.autoSelectExternalSubtitleIfNeeded()
+                }
                 // After an interruption mpv's renderer restart can flip its
                 // internal pause flag back to false. While we are waiting for
                 // the user's explicit Play, keep our paused state instead of
