@@ -77,6 +77,12 @@ import UIKit
     /// refreshed on each attach so a renderer replaced by AVFoundation cannot
     /// bypass interception.
     private var trackedRenderers: [WeakRenderer] = []
+    /// Format observed at the interception point, mutated only on mpv's VO
+    /// thread. Deduplicated so the passthrough-on path never allocates strings
+    /// or probes the locked format cache for an unchanging stream (Q1-1).
+    private var observedWidth = 0
+    private var observedHeight = 0
+    private var observedFormat: OSType = 0
     private var hooksByClass: [ObjectIdentifier: IMP] = [:]
     private let enqueueSelector = NSSelectorFromString("enqueueSampleBuffer:")
     /// The exact player whose active surface must be hooked. MPVUI keeps
@@ -369,31 +375,47 @@ import UIKit
     private func intercept(object: AnyObject, buffer: AnyObject) {
         // mpv's video output thread. Eligibility uses cached capability and
         // cheap attachment lookup only; ineligible frames never enter a queue.
+        // One lock acquisition reads both flags; enabled/bypass/trackedRenderers
+        // are all mutated on other threads under this same lock.
         stateLock.lock()
         let isVideoRenderer = trackedRenderers.contains { $0.object === object }
+        let passthrough = bypass || !enabled
         stateLock.unlock()
         guard isVideoRenderer else {
             // The class-level hook also observes OSD/subtitle renderers.
             callOriginalUntracked(object: object, buffer: buffer)
             return
         }
+        // Passthrough (interpolation off or bypassed) is the steady state for
+        // most users. Forward the frame without touching stats at all: no
+        // enqueue counter, no string interpolation, no format-cache lock.
+        guard !passthrough else {
+            emitDirect(buffer, renderer: object)
+            return
+        }
         let sample = buffer as! CMSampleBuffer
-        stateLock.lock()
-        let passthrough = bypass || !enabled
-        stateLock.unlock()
         stats.recordEnqueue()
         if let observed = CMSampleBufferGetImageBuffer(sample) {
-            stats.recordObserved(
-                size: "\(CVPixelBufferGetWidth(observed))×\(CVPixelBufferGetHeight(observed))",
-                format: CVPixelBufferGetPixelFormatType(observed),
-                supportedFormats: FrameInterpolationManager.supportedFormats(
-                    width: CVPixelBufferGetWidth(observed),
-                    height: CVPixelBufferGetHeight(observed)
+            let width = CVPixelBufferGetWidth(observed)
+            let height = CVPixelBufferGetHeight(observed)
+            let format = CVPixelBufferGetPixelFormatType(observed)
+            // Format diagnostics are constant for a stream. Mirror the
+            // recordInputFormat dedup pattern so the enabled path does not
+            // rebuild two strings or probe the (locked) format cache per frame.
+            if width != observedWidth || height != observedHeight || format != observedFormat {
+                observedWidth = width
+                observedHeight = height
+                observedFormat = format
+                stats.recordObserved(
+                    size: "\(width)×\(height)",
+                    format: format,
+                    supportedFormats: FrameInterpolationManager.supportedFormats(
+                        width: width, height: height
+                    )
                 )
-            )
+            }
         }
-        guard !passthrough,
-              let pixelBuffer = CMSampleBufferGetImageBuffer(sample),
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample),
               let targetFormat = FrameInterpolationManager.workingFormat(for: pixelBuffer)
         else {
             emitDirect(buffer, renderer: object)
