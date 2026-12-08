@@ -98,11 +98,14 @@ final class PlaybackController: ObservableObject {
     ))
     private var client: JFClient?
     private var session: JFSession?
-    private var progressTask: Task<Void, Never>?
-    private var statusTask: Task<Void, Never>?
+    /// One 500 ms heartbeat replaces the three independent 500 ms poll loops
+    /// (status, interpolation stats, progress). See `startHeartbeat`.
+    private var heartbeatTask: Task<Void, Never>?
+    /// Counts 500 ms beats while a session is active; reset on play() so the
+    /// first server progress report is exactly 5 s after the source starts.
+    private var progressTick = 0
     private var subtitleTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
-    private var interpolationStatsTask: Task<Void, Never>?
     private var audioLifecycleTask: Task<Void, Never>?
     private var audioObserverTokens: [NSObjectProtocol] = []
     private var currentItemID: String?
@@ -188,10 +191,9 @@ final class PlaybackController: ObservableObject {
         if requested {
             SampleBufferInterpolationBridge.shared.setEnabled(true)
         }
-        startStatusPump()
+        startHeartbeat()
         startSubtitlePump()
         startEventPump()
-        startInterpolationStatsPump()
         startAudioLifecycleObservers()
     }
 
@@ -292,19 +294,6 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    /// Samples counters twice a second. Reading a snapshot only takes a short
-    /// NSLock on the stats object; no VideoToolbox or frame path is involved.
-    private func startInterpolationStatsPump() {
-        interpolationStatsTask = Task { [weak self] in
-            while let self, !Task.isCancelled {
-                self.interpolationStats = self.frameInterpolationEnabled
-                    ? SampleBufferInterpolationBridge.shared.stats.snapshot()
-                    : nil
-                try? await Task.sleep(for: .milliseconds(500))
-            }
-        }
-    }
-
     // MARK: - Frame interpolation
 
     /// User switch. Persisted, default off, and forced off on unsupported
@@ -372,7 +361,9 @@ final class PlaybackController: ObservableObject {
             guard let self else { return }
             try? await client.reportStart(session: session, ticks: Self.ticks(startSeconds))
         }
-        startPump()
+        // Reset the progress beat so the first 5 s report is measured from this
+        // source's start, not from however many idle beats elapsed before play.
+        progressTick = 0
     }
 
     /// Load a Jellyfin external subtitle stream into mpv, then select it.
@@ -507,8 +498,9 @@ final class PlaybackController: ObservableObject {
     /// player is cleared synchronously: auto-advance calls `play()` right after
     /// `stop()`, and a deferred teardown would kill the episode that just started.
     func stop() {
-        progressTask?.cancel()
-        progressTask = nil
+        // The heartbeat is intentionally left running: auto-advance calls
+        // play() immediately after stop(), and it widens to 1 s on its own once
+        // `session` clears. Only the progress beat counter is reset below.
         // Invalidate any in-flight seek-and-unfreeze Task so it cannot restore
         // interpolation after teardown.
         seekToken &+= 1
@@ -549,10 +541,27 @@ final class PlaybackController: ObservableObject {
 
     // MARK: - State pumps
 
-    /// Reflect MPVUI's state/tracks into published properties for the UI.
-    private func startStatusPump() {
-        statusTask = Task { [weak self] in
+    /// Single 500 ms heartbeat replacing the former three independent 500 ms
+    /// poll loops (status / interpolation stats / progress), each of which woke
+    /// the CPU twice a second even when idle. Apple's Energy Efficiency Guide
+    /// says to invalidate repeating timers when no longer needed and to widen
+    /// their interval when the work is not time-critical; this heartbeat does
+    /// both: it widens to 1 s while no session is active, and it is one wake
+    /// instead of three during playback.
+    ///
+    /// Ordering inside a beat is deliberate:
+    ///  1. status/track reads + the one-shot `ready` edge (subtitle selection).
+    ///     Kept synchronous and first so a slow progress upload can never
+    ///     starve the `autoSubtitleAttempted` edge.
+    ///  2. interpolation stats snapshot (short NSLock, no VideoToolbox/frame path).
+    ///  3. progress position/duration + a 5 s report (every 10th beat).
+    /// The report is fire-and-forget so the next beat is never delayed by the
+    /// network; `progressTick` resets in `play()` so the first report is 5 s
+    /// after that source starts, not after an arbitrary idle beat.
+    private func startHeartbeat() {
+        heartbeatTask = Task { [weak self] in
             while let self, !Task.isCancelled {
+                // ---- 1. status / tracks (former startStatusPump) ----
                 let state = player.state
                 var text = "state=\(Self.stateLabel(state)) ready=\(player.isPlaybackReady)"
                 // Only a *fatal* failure is a persistent red error pill.
@@ -572,9 +581,8 @@ final class PlaybackController: ObservableObject {
                     text += " err=\(nonFatal.message)"
                 }
                 // Only publish real changes: @Published fires on every assignment,
-                // and this pump runs twice a second. Re-publishing identical
-                // values re-evaluated the whole player body — including the video
-                // view's ancestor chain — for nothing.
+                // and this heartbeat runs twice a second while playing. Re-publishing
+                // identical values re-evaluates the whole player body for nothing.
                 assign(\.statusText, text)
                 let isReady = player.isPlaybackReady
                 assign(\.ready, isReady)
@@ -583,7 +591,8 @@ final class PlaybackController: ObservableObject {
                 // true; calling it earlier (the old fixed 600ms timer) failed
                 // with "error running command" on slow loads and on any
                 // pause/resume or seek that overlapped the timer. `ready` is
-                // the pump's proxy for that loaded state.
+                // the heartbeat's proxy for that loaded state. This edge check
+                // runs every beat, first, before any network work below.
                 if isReady, !self.autoSubtitleAttempted {
                     self.autoSubtitleAttempted = true
                     self.autoSelectExternalSubtitleIfNeeded()
@@ -603,7 +612,58 @@ final class PlaybackController: ObservableObject {
                 assign(\.playbackRate, player.playbackRate)
                 assign(\.selectedSubtitleID, player.selectedSubtitle()?.id)
                 assign(\.decoderLine, Self.decoderLine(player))
-                try? await Task.sleep(for: .milliseconds(500))
+
+                // ---- 2. interpolation stats (former startInterpolationStatsPump) ----
+                self.interpolationStats = self.frameInterpolationEnabled
+                    ? SampleBufferInterpolationBridge.shared.stats.snapshot()
+                    : nil
+
+                // ---- 3. progress (former startPump) ----
+                if let client, let session {
+                    position = Self.seconds(player.position)
+                    duration = Self.seconds(player.duration)
+                    // Safety net for the end of a file: some containers stop at the
+                    // last frame without mpv reporting `.ended`, which used to leave
+                    // the player sitting there instead of moving on.
+                    if !finished, !isSeeking, duration > 1, position >= duration - 0.75 {
+                        finished = true
+                    }
+                    progressTick += 1
+                    if progressTick % 10 == 0 {
+                        let reportTicks = Self.ticks(position)
+                        let reportPaused = player.isPaused
+                        let reportPosition = position
+                        let reportEnabled = frameInterpolationEnabled
+                        // Fire-and-forget: never let a slow server delay the
+                        // next heartbeat (which carries the ready edge). The
+                        // captured values are already unwrapped locals, so the
+                        // task needs no reference to self.
+                        Task {
+                            try? await client.reportProgress(
+                                session: session, ticks: reportTicks, paused: reportPaused
+                            )
+                            // Optional developer telemetry (off by default, silent).
+                            // Read the bridge stats directly: `interpolationStats` is
+                            // nil while the user switch is off, but acceptance needs
+                            // to observe enqueueEvents in exactly that state.
+                            let t = Telemetry.shared
+                            if t.enabled {
+                                let s = SampleBufferInterpolationBridge.shared.stats.snapshot()
+                                t.send(
+                                    enqueueEvents: s.enqueueEvents,
+                                    lateCompletionCount: s.lateCompletionCount,
+                                    timeouts: s.timeouts,
+                                    interpolationEnabled: reportEnabled,
+                                    positionSeconds: reportPosition
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Widening: no active session → 1 s instead of 500 ms. The beat
+                // counter stays put while idle, so play() always starts at 0.
+                try? await Task.sleep(for: session == nil ? .seconds(1) : .milliseconds(500))
             }
         }
     }
@@ -684,48 +744,6 @@ final class PlaybackController: ObservableObject {
         case .ended: return "ended"
         case .stopped: return "stopped"
         case .failed: return "failed"
-        }
-    }
-
-    /// 500ms tick * 10 = server progress every 5s (铁律 3).
-    private func startPump() {
-        progressTask = Task { [weak self] in
-            var ticks = 0
-            while let self, !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard let client, let session else { continue }
-                position = Self.seconds(player.position)
-                duration = Self.seconds(player.duration)
-                // Safety net for the end of a file: some containers stop at the
-                // last frame without mpv reporting `.ended`, which used to leave
-                // the player sitting there instead of moving on.
-                if !finished, !isSeeking, duration > 1, position >= duration - 0.75 {
-                    finished = true
-                }
-                ticks += 1
-                if ticks % 10 == 0 {
-                    try? await client.reportProgress(
-                        session: session,
-                        ticks: Self.ticks(position),
-                        paused: player.isPaused
-                    )
-                    // Optional developer telemetry (off by default, silent).
-                    // Read the bridge stats directly: `interpolationStats` is
-                    // nil while the user switch is off, but acceptance needs
-                    // to observe enqueueEvents in exactly that state.
-                    let t = Telemetry.shared
-                    if t.enabled {
-                        let s = SampleBufferInterpolationBridge.shared.stats.snapshot()
-                        t.send(
-                            enqueueEvents: s.enqueueEvents,
-                            lateCompletionCount: s.lateCompletionCount,
-                            timeouts: s.timeouts,
-                            interpolationEnabled: frameInterpolationEnabled,
-                            positionSeconds: position
-                        )
-                    }
-                }
-            }
         }
     }
 
