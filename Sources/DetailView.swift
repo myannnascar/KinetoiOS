@@ -37,7 +37,7 @@ struct DetailView: View {
     var body: some View {
         DetailScreenView(
             model: model,
-            imageURL: artwork,
+            imageURL: { client.artworkURL(for: $0, kind: $1, width: $2) },
             onBack: { dismiss() },
             onPlay: { episode in playNow(episode) },
             onSelectEpisode: { episode in episodeRoute = EpisodeRoute(item: episode) },
@@ -69,22 +69,6 @@ struct DetailView: View {
         #if os(iOS)
         .enableEdgeBackGesture()
         #endif
-    }
-
-    // MARK: - Artwork
-
-    private func artwork(_ item: JFItem, _ kind: ArtworkKind, _ width: Int) -> URL? {
-        switch kind {
-        case .primary:
-            guard let tag = item.artworkTag else { return nil }
-            return URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: width))
-        case .backdrop:
-            if let tag = item.backdropTag {
-                return URL(string: client.imageURL(itemID: item.id, imageType: "Backdrop", tag: tag, width: width))
-            }
-            guard let tag = item.artworkTag else { return nil }
-            return URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: width))
-        }
     }
 
     // MARK: - Data
@@ -196,7 +180,7 @@ struct EpisodeDetailView: View {
     var body: some View {
         EpisodeDetailScreenView(
             model: model,
-            imageURL: artwork,
+            imageURL: { client.artworkURL(for: $0, kind: $1, width: $2) },
             onBack: { dismiss() },
             onPlay: { episode in present(episode) },
             onSelect: { next in
@@ -215,20 +199,6 @@ struct EpisodeDetailView: View {
     private func present(_ episode: JFItem) {
         PlaybackPreflight.shared.prefetch(episode, client: client)
         playing = episode
-    }
-
-    private func artwork(_ item: JFItem, _ kind: ArtworkKind, _ width: Int) -> URL? {
-        switch kind {
-        case .primary:
-            guard let tag = item.artworkTag else { return nil }
-            return URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: width))
-        case .backdrop:
-            if let tag = item.backdropTag {
-                return URL(string: client.imageURL(itemID: item.id, imageType: "Backdrop", tag: tag, width: width))
-            }
-            guard let tag = item.artworkTag else { return nil }
-            return URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: width))
-        }
     }
 
     private func enrich(_ episode: JFItem) async {

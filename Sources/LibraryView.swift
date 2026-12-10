@@ -16,7 +16,7 @@ struct LibraryView: View {
         NavigationStack {
             HomeScreenView(
                 model: model,
-                imageURL: artwork,
+                imageURL: { client.artworkURL(for: $0, kind: $1, width: $2) },
                 accountName: state.userName,
                 serverName: state.serverHost,
                 onPlay: { item in
@@ -66,22 +66,6 @@ struct LibraryView: View {
         #if os(iOS)
         .enableEdgeBackGesture()
         #endif
-    }
-
-    // MARK: - Artwork
-
-    private func artwork(_ item: JFItem, _ kind: ArtworkKind, _ width: Int) -> URL? {
-        switch kind {
-        case .primary:
-            guard let tag = item.artworkTag else { return nil }
-            return URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: width))
-        case .backdrop:
-            if let tag = item.backdropTag {
-                return URL(string: client.imageURL(itemID: item.id, imageType: "Backdrop", tag: tag, width: width))
-            }
-            guard let tag = item.artworkTag else { return nil }
-            return URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: width))
-        }
     }
 
     // MARK: - Data
