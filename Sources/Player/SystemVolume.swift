@@ -30,9 +30,6 @@ final class SystemVolume: ObservableObject {
 
     /// 0…100, the current system volume.
     @Published private(set) var level: Double = 0
-    /// False when the slider cannot be found (no audio route): the HUD then says
-    /// to use the hardware buttons instead of pretending to work.
-    @Published private(set) var isAvailable = false
 
     private weak var volumeView: MPVolumeView?
     private weak var slider: UISlider?
@@ -76,7 +73,6 @@ final class SystemVolume: ObservableObject {
     private func resolveSlider() {
         guard let found = Self.findSlider(in: volumeView) else { return }
         slider = found
-        isAvailable = true
     }
 
     /// `MPVolumeView`'s slider is a `UISlider` but there is no public accessor, so

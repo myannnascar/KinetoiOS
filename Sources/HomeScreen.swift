@@ -63,9 +63,6 @@ struct HomeScreenView: View {
     /// Set by any manual page change, so the automatic rotation does not yank
     /// the hero away from someone who is browsing it by hand.
     @State private var lastManualInteraction = Date.distantPast
-    /// Re-reads the window's safe-area insets once the view is on screen; on the
-    /// very first frame the key window may not exist yet.
-    @State private var appeared = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -95,7 +92,6 @@ struct HomeScreenView: View {
             .task(id: rotationKey) { await rotateHero() }
         }
         .ignoresSafeArea()
-        .onAppear { appeared = true }
     }
 
     private var currentHero: HeroItem? {

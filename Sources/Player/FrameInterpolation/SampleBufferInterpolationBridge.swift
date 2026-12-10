@@ -317,16 +317,9 @@ import UIKit
         stats.setHookAttached(true)
     }
 
-    /// Kept for API symmetry; the class-level hook is intentionally never
-    /// removed during playback because restoring an IMP while mpv is inside
-    /// enqueueSampleBuffer: is unsafe. The bypass flag disables processing.
-    @MainActor
-    private func removeHook() {
-        stateLock.lock()
-        trackedRenderers = []
-        stateLock.unlock()
-        stats.setHookAttached(false)
-    }
+    // Note: the class-level hook is intentionally never removed during playback —
+    // restoring an IMP while mpv is inside enqueueSampleBuffer: is unsafe. The
+    // bypass flag disables processing.
 
     /// Finds the video layer of the surface owned by `player`, not merely the
     /// first surface in the window. MPVUI's registry can leave a previous

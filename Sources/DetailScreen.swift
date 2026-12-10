@@ -39,8 +39,6 @@ struct DetailScreenView: View {
     var onRetry: () -> Void = {}
 
     @State private var overviewExpanded = false
-    /// Re-reads the window's safe-area insets once the view is on screen.
-    @State private var appeared = false
 
     var body: some View {
         GeometryReader { geo in
@@ -83,7 +81,6 @@ struct DetailScreenView: View {
             .overlay(alignment: .bottom) { loadingPill }
         }
         .ignoresSafeArea()
-        .onAppear { appeared = true }
     }
 
     // MARK: Hero

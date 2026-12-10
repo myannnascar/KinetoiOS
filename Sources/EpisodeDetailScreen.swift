@@ -48,8 +48,6 @@ struct EpisodeDetailScreenView: View {
     var onSelect: (JFItem) -> Void = { _ in }
 
     @State private var overviewExpanded = false
-    /// Re-reads the window's safe-area insets once the view is on screen.
-    @State private var appeared = false
 
     var body: some View {
         GeometryReader { geo in
@@ -90,7 +88,6 @@ struct EpisodeDetailScreenView: View {
             .overlay(alignment: .topLeading) { backButton.padding(.top, top) }
         }
         .ignoresSafeArea()
-        .onAppear { appeared = true }
     }
 
     // MARK: Hero

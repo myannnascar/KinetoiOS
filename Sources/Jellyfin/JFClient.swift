@@ -55,13 +55,7 @@ struct JFClient: Sendable {
         _ = try await request(path, method: "POST", body: data)
     }
 
-    // MARK: - Server probe / login
-
-    static func probe(base: String, deviceID: String) async throws -> JFServerInfo {
-        let client = JFClient(base: base, token: nil, deviceID: deviceID)
-        if let info: JFServerInfo = try? await client.get("/") { return info }
-        return try await client.get("/system/info/public")
-    }
+    // MARK: - Login
 
     static func login(base: String, username: String, password: String, deviceID: String) async throws -> JFClient {
         let client = JFClient(base: base, token: nil, deviceID: deviceID)

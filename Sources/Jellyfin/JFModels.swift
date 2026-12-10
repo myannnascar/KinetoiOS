@@ -2,31 +2,11 @@ import Foundation
 
 /// DTOs mirror Jellyfin's PascalCase JSON 1:1 (铁律 1: server is authoritative
 /// for classification, titles, progress and watch state — never compute locally).
-struct JFServerInfo: Codable, Sendable {
-    let serverName: String
-    let version: String?
-
-    enum CodingKeys: String, CodingKey {
-        case serverName = "ServerName"
-        case version = "Version"
-    }
-}
-
 struct JFAuthResult: Codable, Sendable {
     let accessToken: String
 
     enum CodingKeys: String, CodingKey {
         case accessToken = "AccessToken"
-    }
-}
-
-struct JFUser: Codable, Sendable {
-    let id: String
-    let name: String
-
-    enum CodingKeys: String, CodingKey {
-        case id = "Id"
-        case name = "Name"
     }
 }
 
@@ -41,7 +21,6 @@ struct JFMediaStream: Codable, Sendable {
     let language: String?
     let displayTitle: String?
     let isExternal: Bool?
-    let deliveryURL: String?
     let width: Int?
     let height: Int?
     let bitRate: Int?
@@ -56,7 +35,6 @@ struct JFMediaStream: Codable, Sendable {
         case language = "Language"
         case displayTitle = "DisplayTitle"
         case isExternal = "IsExternal"
-        case deliveryURL = "DeliveryUrl"
         case width = "Width"
         case height = "Height"
         case bitRate = "BitRate"
@@ -191,27 +169,14 @@ struct JFItem: Codable, Sendable {
         return String(dateCreated.prefix(4))
     }
 
-    var durationText: String? {
-        guard let ticks = runTimeTicks, ticks > 0 else { return nil }
-        let minutes = Int(Double(ticks) / 1e7 / 60)
-        if minutes >= 60 { return "\(minutes / 60) 小时 \(minutes % 60) 分钟" }
-        return "\(minutes) 分钟"
-    }
-
-    /// Episode still / series backdrop / primary artwork, in that order.
-    var episodeStillTag: String? {
-        primaryImageTag ?? imageTags?["Primary"] ?? seriesPrimaryImageTag
-    }
 }
 
 struct JFPerson: Codable, Sendable {
     let name: String?
-    let role: String?
     let primaryImageTag: String?
 
     enum CodingKeys: String, CodingKey {
         case name = "Name"
-        case role = "Role"
         case primaryImageTag = "PrimaryImageTag"
     }
 }
@@ -315,18 +280,6 @@ struct JFLibraryView: Identifiable, Sendable, Codable {
         self.primaryImageTag = item.artworkTag
     }
 
-    /// SF Symbol is only a fallback for servers without cover art; the label
-    /// text still comes from the server.
-    var fallbackSymbol: String {
-        switch collectionType {
-        case "movies": return "film"
-        case "tvshows": return "tv"
-        case "music": return "music.note"
-        case "photos": return "photo"
-        case "livetv": return "antenna.radiowaves.left.and.right"
-        default: return "square.grid.2x2"
-        }
-    }
 }
 
 extension JFLibraryView: Hashable {
