@@ -242,12 +242,13 @@ struct CollectionView: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
                             ForEach(items) { item in
-                                Button {
-                                    detail = item
-                                } label: {
-                                    gridCell(item)
-                                }
-                                .buttonStyle(.plain)
+                                PosterTile(
+                                    item: item,
+                                    url: client.artworkURL(for: item, kind: .primary, width: 400),
+                                    onTap: { detail = item },
+                                    subtitle: MediaFormat.metaLine(item),
+                                    showsEpisodeBadge: false
+                                )
                             }
                         }
                         .padding(.horizontal, K.pagePadding)
@@ -269,33 +270,6 @@ struct CollectionView: View {
         #if os(iOS)
         .enableEdgeBackGesture()
         #endif
-    }
-
-    private func gridCell(_ item: JFItem) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Artwork(url: posterURL(item))
-                .aspectRatio(2 / 3, contentMode: .fill)
-                .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: K.radiusTiny, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: K.radiusTiny, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
-                }
-            Text(item.shortTitle)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(K.text)
-                .lineLimit(1)
-            Text(MediaFormat.metaLine(item))
-                .font(.caption2)
-                .foregroundStyle(K.textMuted)
-                .lineLimit(1)
-        }
-        .contentShape(Rectangle())
-    }
-
-    private func posterURL(_ item: JFItem) -> URL? {
-        guard let tag = item.artworkTag else { return nil }
-        return URL(string: client.imageURL(itemID: item.id, imageType: "Primary", tag: tag, width: 400))
     }
 
     private func load() async {

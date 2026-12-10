@@ -183,6 +183,8 @@ struct PosterTile: View {
     let item: JFItem
     let url: URL?
     let onTap: () -> Void
+    var subtitle: String? = nil
+    var showsEpisodeBadge: Bool = true
 
     var body: some View {
         Button(action: onTap) {
@@ -203,7 +205,7 @@ struct PosterTile: View {
                                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
                         }
 
-                    if item.isSeries, let count = item.episodeCount, count > 0 {
+                    if showsEpisodeBadge, item.isSeries, let count = item.episodeCount, count > 0 {
                         Text("\(count)")
                             .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white)
@@ -219,7 +221,7 @@ struct PosterTile: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(K.text)
                         .lineLimit(1)
-                    Text(item.year ?? item.type)
+                    Text(subtitle ?? (item.year ?? item.type))
                         .font(.caption2)
                         .foregroundStyle(K.textMuted)
                         .lineLimit(1)
