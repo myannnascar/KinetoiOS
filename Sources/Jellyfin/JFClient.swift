@@ -26,6 +26,17 @@ struct JFClient: Sendable {
         self.deviceID = deviceID
     }
 
+    /// Dedicated session with a 15s idle timeout (Apple default is 60s).
+    /// `timeoutIntervalForRequest` measures the gap between arriving data, not
+    /// the whole request, so a stalled connection fails fast without cutting
+    /// off slow-but-live transfers. URLSession is Sendable; `static let` is
+    /// thread-safe and shared across all JFClient instances.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 15
+        return URLSession(configuration: config)
+    }()
+
     private var authHeader: String {
         var value = "MediaBrowser Client=\"\(Self.clientName)\", Device=\"iOS\", DeviceId=\"\(deviceID)\", Version=\"\(Self.clientVersion)\""
         if let token { value += ", Token=\"\(token)\"" }
@@ -41,7 +52,7 @@ struct JFClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             throw JFError.http(status, String(data: data, encoding: .utf8) ?? "")
@@ -248,9 +259,36 @@ struct JFClient: Sendable {
     }
 }
 
-enum JFError: Error {
+enum JFError: Error, LocalizedError {
     case badURL(String)
     case http(Int, String)
+
+    /// Human-readable, localized message (Apple: LocalizedError.errorDescription).
+    /// Kept free of Swift's internal representation (e.g. `http(401, "...")`)
+    /// so callers can display `\(error)` / `error.localizedDescription` directly.
+    var errorDescription: String? {
+        switch self {
+        case .badURL:
+            return "服务器地址格式不正确，请检查后重试。"
+        case .http(let code, _):
+            switch code {
+            case 0:
+                return "无法连接服务器，请检查地址与网络。"
+            case 401:
+                return "用户名或密码错误。"
+            case 403:
+                return "该账号没有访问权限。"
+            case 404:
+                return "请求的内容不存在，请稍后重试。"
+            case 408:
+                return "连接服务器超时，请检查网络后重试。"
+            case 500...599:
+                return "服务器暂时不可用（HTTP \(code)），请稍后重试。"
+            default:
+                return "服务器返回错误（HTTP \(code)）。"
+            }
+        }
+    }
 }
 
 struct JFSession: Sendable {
