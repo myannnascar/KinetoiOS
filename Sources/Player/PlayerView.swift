@@ -22,80 +22,80 @@ struct PlayerView: View {
     /// UIKit then restores the underlying page's portrait in the same animation.
     var onRequestClose: () -> Void = {}
 
-    @StateObject private var controller = PlaybackController()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject var controller = PlaybackController()
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     /// Remembered between sessions (user request: rate persists).
-    @AppStorage("player.rate") private var savedRate: Double = 1
-    @AppStorage("player.subtitleSize") private var subtitleSize: Double = 20
+    @AppStorage("player.rate") var savedRate: Double = 1
+    @AppStorage("player.subtitleSize") var subtitleSize: Double = 20
 
-    @State private var current: JFItem
-    @State private var siblings: [JFItem] = []
-    @State private var loading = true
+    @State var current: JFItem
+    @State var siblings: [JFItem] = []
+    @State var loading = true
     /// The mpv rendering surface is only created after the scene has rotated
     /// to landscape. Activating it while portrait leaves its video viewport
     /// sized for portrait, which corrupts the picture after rotation (half
     /// screen + black bands). Until then the artwork cover stands in.
-    @State private var surfaceReady = false
+    @State var surfaceReady = false
     /// Set by the landscape-ready notification; consumed by the wait loop.
-    @State private var readyFlag = false
-    @State private var showControls = true
-    @State private var landscape = true
-    @State private var hideTask: Task<Void, Never>?
-    @State private var seeking = false
-    @State private var seekTarget: Double = 0
-    @State private var panel: PlayerPanel?
-    @State private var techLine = ""
-    @State private var rateApplied = false
-    @State private var showDiagnostics = false
+    @State var readyFlag = false
+    @State var showControls = true
+    @State var landscape = true
+    @State var hideTask: Task<Void, Never>?
+    @State var seeking = false
+    @State var seekTarget: Double = 0
+    @State var panel: PlayerPanel?
+    @State var techLine = ""
+    @State var rateApplied = false
+    @State var showDiagnostics = false
     /// Developer telemetry (off by default). Backed by UserDefaults so the
     /// switch and address survive a restart; see Telemetry.swift.
-    @State private var telemetryEnabled = Telemetry.shared.enabled
-    @State private var telemetryEndpoint = Telemetry.shared.endpoint
+    @State var telemetryEnabled = Telemetry.shared.enabled
+    @State var telemetryEndpoint = Telemetry.shared.endpoint
     /// The system status bar is hidden during playback for immersion. HIG
     /// `status-bars`: "Avoid permanently hiding the status bar" — mirror the
     /// two things viewers miss most (time and battery) into the chrome, which
     /// a single tap reveals, so they needn't leave the app to check either.
-    @State private var clockText = Date().formatted(date: .omitted, time: .shortened)
-    @State private var batteryLevel: Float = -1
-    @State private var batteryCharging = false
+    @State var clockText = Date().formatted(date: .omitted, time: .shortened)
+    @State var batteryLevel: Float = -1
+    @State var batteryCharging = false
     /// Current video's technical + playback info, from Jellyfin's
     /// `itemDetail(id:)` (MediaStreams / UserData). Shown as a standalone card
     /// in the top-left corner, on demand.
-    @State private var showMediaInfo = false
-    @State private var mediaInfo: JFItem?
-    @State private var mediaInfoLoading = false
+    @State var showMediaInfo = false
+    @State var mediaInfo: JFItem?
+    @State var mediaInfoLoading = false
 
-    @State private var subtitleOptions: [SubtitleOption] = []
-    @State private var selectedSubtitleKey = "off"
-    @State private var audioOptions: [MPVMediaTrack] = []
+    @State var subtitleOptions: [SubtitleOption] = []
+    @State var selectedSubtitleKey = "off"
+    @State var audioOptions: [MPVMediaTrack] = []
     /// Choices remembered per season; only episodes of the same season reuse
     /// them (HIG: adapt without surprising people across contexts).
-    @State private var seasonPreferences = SeasonTrackMemory.load()
-    @State private var appliedSeasonKey: String?
+    @State var seasonPreferences = SeasonTrackMemory.load()
+    @State var appliedSeasonKey: String?
 
-    @State private var hud: PlayerHUD?
-    @State private var hudTask: Task<Void, Never>?
+    @State var hud: PlayerHUD?
+    @State var hudTask: Task<Void, Never>?
     /// Manual double-tap detection: two taps are compared by time and position,
     /// which is deterministic, unlike relying on gesture-priority between a
     /// count-2 and a count-1 tap recogniser.
-    @State private var lastTapAt: Date?
-    @State private var lastTapX: CGFloat = 0
-    @State private var pendingTap: Task<Void, Never>?
-    @State private var dragKind: DragKind?
-    @State private var dragStart: Double = 0
-    @State private var boostBase: Double?
-    @State private var boostReleasedAt: Date?
+    @State var lastTapAt: Date?
+    @State var lastTapX: CGFloat = 0
+    @State var pendingTap: Task<Void, Never>?
+    @State var dragKind: DragKind?
+    @State var dragStart: Double = 0
+    @State var boostBase: Double?
+    @State var boostReleasedAt: Date?
     /// Held-down timer. `onLongPressGesture`'s `perform` fires when the
     /// gesture *ends* (on release), not when minimumDuration elapses — using
     /// it to start the boost inverted the behaviour. Pressing state drives it.
-    @State private var boostPressTask: Task<Void, Never>?
+    @State var boostPressTask: Task<Void, Never>?
 
-    @State private var countdown: Int?
-    @State private var countdownTask: Task<Void, Never>?
-    @State private var seriesFinished = false
+    @State var countdown: Int?
+    @State var countdownTask: Task<Void, Never>?
+    @State var seriesFinished = false
     /// One wake per minute for the clock only. Battery is notification-driven.
-    @State private var clockTask: Task<Void, Never>?
+    @State var clockTask: Task<Void, Never>?
 
     init(item: JFItem, client: JFClient, onRequestClose: @escaping () -> Void = {}) {
         self.item = item
@@ -270,7 +270,7 @@ struct PlayerView: View {
     /// The title's own artwork stands in for the video until mpv presents its
     /// first frame. It is almost always already in the image cache (the detail
     /// page just showed it), so this is a cross-fade, not a second load.
-    private func coverLayer(size: CGSize) -> some View {
+    func coverLayer(size: CGSize) -> some View {
         ZStack {
             Color.black
             if let url = coverURL {
@@ -288,7 +288,7 @@ struct PlayerView: View {
         .allowsHitTesting(false)
     }
 
-    private var coverURL: URL? {
+    var coverURL: URL? {
         if let tag = current.backdropTag {
             return URL(string: client.imageURL(itemID: current.id, imageType: "Backdrop", tag: tag, width: 1400))
         }
@@ -300,15 +300,15 @@ struct PlayerView: View {
 
     /// One source for every chrome offset in the player. Read per evaluation, so
     /// a rotation updates top bar, bottom block, pills and card together.
-    private var safe: EdgeInsets { Screen.insets }
+    var safe: EdgeInsets { Screen.insets }
 
-    private var needsLoadingPill: Bool {
+    var needsLoadingPill: Bool {
         controller.errorMessage == nil
             && !controller.finished
             && (loading || !controller.ready)
     }
 
-    private var subtitleLayer: some View {
+    var subtitleLayer: some View {
         VStack {
             Spacer(minLength: 0)
             if !controller.subtitleText.isEmpty {
@@ -329,12 +329,12 @@ struct PlayerView: View {
     }
 
     /// Keeps subtitles clear of the control block when it is visible.
-    private var subtitleBottomMargin: CGFloat {
+    var subtitleBottomMargin: CGFloat {
         guard showControls else { return 30 }
         return landscape ? 128 : 152
     }
 
-    private var scrim: some View {
+    var scrim: some View {
         VStack(spacing: 0) {
             LinearGradient(colors: [Color.black.opacity(0.72), .clear], startPoint: .top, endPoint: .bottom)
                 .frame(height: 132)
@@ -349,7 +349,7 @@ struct PlayerView: View {
     // MARK: - Controls
 
     @ViewBuilder
-    private func controlsLayer(width: CGFloat, height: CGFloat) -> some View {
+    func controlsLayer(width: CGFloat, height: CGFloat) -> some View {
         // HIG motion.md + glassEffectTransition docs: Liquid Glass views must
         // live in a GlassEffectContainer so the system owns their add/remove
         // animation. A custom `.scale/.opacity` transition on a glass view
@@ -361,7 +361,7 @@ struct PlayerView: View {
     }
 
     @ViewBuilder
-    private func controlsContent(width: CGFloat, height: CGFloat) -> some View {
+    func controlsContent(width: CGFloat, height: CGFloat) -> some View {
         VStack(spacing: 0) {
             topBar
             statusLine
@@ -378,7 +378,7 @@ struct PlayerView: View {
         }
     }
 
-    private var topBar: some View {
+    var topBar: some View {
         HStack(spacing: 4) {
             barButton("xmark", label: "关闭") { closePlayer() }
 
@@ -405,7 +405,7 @@ struct PlayerView: View {
 
     /// "HEVC · 1920×1080 · 60FPS · 硬解 VideoToolbox" — codec facts from the
     /// server, decode path from mpv (`playbackDiagnostics`), never guessed.
-    private var statusLine: some View {
+    var statusLine: some View {
         let interpolation = controller.frameInterpolationEnabled ? "插帧 2×" : nil
         let parts = [techLine, controller.decoderLine, interpolation]
             .compactMap { $0 }.filter { !$0.isEmpty }
@@ -434,7 +434,7 @@ struct PlayerView: View {
     /// `isBatteryMonitoringEnabled` must be true before reading, and the
     /// level/state notifications likewise require it. Unknown is shown as
     /// "—" rather than a fabricated percentage.
-    private var deviceStatusReadout: some View {
+    var deviceStatusReadout: some View {
         HStack(spacing: 8) {
             Text(clockText)
                 .font(.caption2.weight(.medium).monospacedDigit())
@@ -466,7 +466,7 @@ struct PlayerView: View {
         .accessibilityLabel("时间 \(clockText)，电量 \(batteryText)")
     }
 
-    private var batterySymbol: String {
+    var batterySymbol: String {
         guard batteryLevel >= 0 else { return "battery.100" }
         switch batteryLevel {
         case ..<0.06: return "battery.0"
@@ -477,12 +477,12 @@ struct PlayerView: View {
         }
     }
 
-    private var batteryText: String {
+    var batteryText: String {
         guard batteryLevel >= 0 else { return "—" }
         return "\(Int((batteryLevel * 100).rounded()))%"
     }
 
-    private var bottomBar: some View {
+    var bottomBar: some View {
         VStack(spacing: 6) {
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
@@ -558,7 +558,7 @@ struct PlayerView: View {
         .padding(.bottom, max(10, safe.bottom + 4))
     }
 
-    private func chip(_ title: String?, _ system: String, action: @escaping () -> Void) -> some View {
+    func chip(_ title: String?, _ system: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: system)
@@ -579,7 +579,7 @@ struct PlayerView: View {
         .accessibilityLabel(title ?? "设置")
     }
 
-    private var seekRow: some View {
+    var seekRow: some View {
         HStack(spacing: 10) {
             Text(timeLabel(displayPosition))
                 .font(.caption2.monospacedDigit())
@@ -607,7 +607,7 @@ struct PlayerView: View {
         }
     }
 
-    private var transportRow: some View {
+    var transportRow: some View {
         HStack(spacing: 0) {
             Spacer(minLength: 0)
 
@@ -637,7 +637,7 @@ struct PlayerView: View {
         .frame(height: 50)
     }
 
-    private func episodeButton(
+    func episodeButton(
         _ target: JFItem?,
         system: String,
         label: String,
@@ -655,7 +655,7 @@ struct PlayerView: View {
         .accessibilityLabel(label)
     }
 
-    private func barButton(_ system: String, label: String, action: @escaping () -> Void) -> some View {
+    func barButton(_ system: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: system)
                 .font(.system(size: 17, weight: .medium))
@@ -669,7 +669,7 @@ struct PlayerView: View {
 
     // MARK: - HUD / pills
 
-    private func hudView(_ hud: PlayerHUD) -> some View {
+    func hudView(_ hud: PlayerHUD) -> some View {
         HStack(spacing: 10) {
             Image(systemName: hud.icon)
                 .font(.system(size: 16, weight: .semibold))
@@ -697,7 +697,7 @@ struct PlayerView: View {
         .allowsHitTesting(false)
     }
 
-    private var loadingPill: some View {
+    var loadingPill: some View {
         HStack(spacing: 8) {
             ProgressView().tint(.white)
             Text("正在载入…")
@@ -710,7 +710,7 @@ struct PlayerView: View {
         .allowsHitTesting(false)
     }
 
-    private func errorPill(_ message: String) -> some View {
+    func errorPill(_ message: String) -> some View {
         Text(message)
             .font(.caption2)
             .foregroundStyle(.white)
@@ -726,7 +726,7 @@ struct PlayerView: View {
     }
 
     @ViewBuilder
-    private var upNextPill: some View {
+    var upNextPill: some View {
         HStack(spacing: 12) {
             if let remaining = countdown {
                 VStack(alignment: .leading, spacing: 2) {
@@ -781,7 +781,7 @@ struct PlayerView: View {
         .overlay { Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5) }
     }
 
-    private func upNextLabel(_ episode: JFItem) -> String {
+    func upNextLabel(_ episode: JFItem) -> String {
         if let code = MediaFormat.episodeCode(episode) { return "\(code) · \(episode.name)" }
         return episode.name
     }
@@ -793,7 +793,7 @@ struct PlayerView: View {
     /// for its contents, and close it when an item is selected. So this floats
     /// just above the buttons that opened it, never spans the full height,
     /// and every selection dismisses it immediately.
-    private func panelLayer(_ kind: PlayerPanel, width: CGFloat, height: CGFloat) -> some View {
+    func panelLayer(_ kind: PlayerPanel, width: CGFloat, height: CGFloat) -> some View {
         // HIG popovers.md: only big enough for its contents. The option rows
         // now fit in a compact list, so the capsule hugs them instead of
         // reserving a fixed 300pt block. Cap height only as a safety net for
@@ -841,7 +841,7 @@ struct PlayerView: View {
     }
 
     @ViewBuilder
-    private func panelBody(_ kind: PlayerPanel) -> some View {
+    func panelBody(_ kind: PlayerPanel) -> some View {
         switch kind {
         case .subtitles:
             VStack(spacing: 0) {
@@ -1015,7 +1015,7 @@ struct PlayerView: View {
     /// label/value rows follow HIG layout.md; the glass surface follows
     /// materials.md (regular glass for text-heavy content).
     @ViewBuilder
-    private func mediaInfoCard(maxHeight: CGFloat) -> some View {
+    func mediaInfoCard(maxHeight: CGFloat) -> some View {
         let info = mediaInfo ?? current
         let video = info.mediaStreams?.first(where: { $0.isVideo })
         let audio = info.mediaStreams?.first(where: { $0.isAudio })
@@ -1144,7 +1144,7 @@ struct PlayerView: View {
     }
 
     @ViewBuilder
-    private func mediaInfoSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    func mediaInfoSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title)
                 .font(.caption2.weight(.semibold))
@@ -1156,7 +1156,7 @@ struct PlayerView: View {
         }
     }
 
-    private func mediaInfoRow(_ label: String, _ value: String) -> some View {
+    func mediaInfoRow(_ label: String, _ value: String) -> some View {
         HStack(spacing: 8) {
             Text(label).font(.caption).foregroundStyle(.white.opacity(0.65))
             Spacer(minLength: 8)
@@ -1166,7 +1166,7 @@ struct PlayerView: View {
         .frame(minHeight: 26).padding(.horizontal, 14)
     }
 
-    private func loadMediaInfoIfNeeded() async {
+    func loadMediaInfoIfNeeded() async {
         guard mediaInfo == nil else { return }
         mediaInfoLoading = true
         let detail: JFItem? = try? await client.itemDetail(id: current.id)
@@ -1174,7 +1174,7 @@ struct PlayerView: View {
         mediaInfoLoading = false
     }
 
-    private var subtitleSizeControl: some View {
+    var subtitleSizeControl: some View {
         HStack(spacing: 8) {
             Text("字幕")
                 .font(.caption2)
@@ -1189,7 +1189,7 @@ struct PlayerView: View {
 
     // MARK: - Gestures
 
-    private func gestureLayer(size: CGSize) -> some View {
+    func gestureLayer(size: CGSize) -> some View {
         Color.clear
             .contentShape(Rectangle())
             .gesture(
@@ -1224,7 +1224,7 @@ struct PlayerView: View {
     }
 
     /// One tap toggles the chrome, two taps seek ±10s on the tapped side.
-    private func handleTap(at location: CGPoint, size: CGSize) {
+    func handleTap(at location: CGPoint, size: CGSize) {
         // HIG popovers.md: a popover closes when people tap outside its bounds.
         // Dismiss immediately — never wait out the double-tap judgement window
         // (that delay was what made dismissal feel ~1s late).
@@ -1253,7 +1253,7 @@ struct PlayerView: View {
         }
     }
 
-    private func verticalDrag(size: CGSize) -> some Gesture {
+    func verticalDrag(size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 18)
             .onChanged { value in
                 let dy = value.translation.height
@@ -1298,7 +1298,7 @@ struct PlayerView: View {
             }
     }
 
-    private func skip(seconds: Double) {
+    func skip(seconds: Double) {
         controller.skip(by: seconds)
         hud = PlayerHUD(
             icon: seconds < 0 ? "gobackward.10" : "goforward.10",
@@ -1308,14 +1308,14 @@ struct PlayerView: View {
         dismissHUDAfter(0.6)
     }
 
-    private func beginBoost() {
+    func beginBoost() {
         guard boostBase == nil else { return }
         boostBase = controller.playbackRate
         controller.setRate(3)
         hud = PlayerHUD(icon: "forward.fill", value: 0, text: "3× 倍速")
     }
 
-    private func endBoost() {
+    func endBoost() {
         guard let base = boostBase else { return }
         boostBase = nil
         boostReleasedAt = Date()
@@ -1325,12 +1325,12 @@ struct PlayerView: View {
 
     /// Releasing a long press can also read as a tap; ignore taps for a moment
     /// so boosting never toggles the chrome.
-    private func tapIsFromBoostRelease() -> Bool {
+    func tapIsFromBoostRelease() -> Bool {
         guard let end = boostReleasedAt else { return false }
         return Date().timeIntervalSince(end) < 0.45
     }
 
-    private func dismissHUDAfter(_ seconds: Double) {
+    func dismissHUDAfter(_ seconds: Double) {
         hudTask?.cancel()
         hudTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
@@ -1341,7 +1341,7 @@ struct PlayerView: View {
 
     // MARK: - Behaviour
 
-    private var headerTitle: String {
+    var headerTitle: String {
         if current.isEpisode {
             let code = MediaFormat.episodeCode(current).map { " · \($0)" } ?? ""
             return (current.seriesName ?? current.name) + code
@@ -1349,46 +1349,46 @@ struct PlayerView: View {
         return current.name
     }
 
-    private var previousEpisode: JFItem? {
+    var previousEpisode: JFItem? {
         guard let index = siblingIndex, index > 0 else { return nil }
         return siblings[index - 1]
     }
 
-    private var nextEpisode: JFItem? {
+    var nextEpisode: JFItem? {
         guard let index = siblingIndex, index + 1 < siblings.count else { return nil }
         return siblings[index + 1]
     }
 
     /// The very last episode of the series (the queue is the whole series, so
     /// this is a plain position check — no season/`EpisodeCount` arithmetic).
-    private var isSeriesFinalEpisode: Bool {
+    var isSeriesFinalEpisode: Bool {
         guard current.isEpisode, let index = siblingIndex else { return false }
         return index >= siblings.count - 1
     }
 
     /// Copy shown once the file ends. "本剧已完结" only when there is genuinely
     /// nothing after this episode; a movie or a broken queue just says so.
-    private var finishedTitle: String {
+    var finishedTitle: String {
         if !current.isEpisode { return "播放结束" }
         return isSeriesFinalEpisode ? "本剧已完结" : "本集已播完"
     }
 
-    private var siblingIndex: Int? {
+    var siblingIndex: Int? {
         siblings.firstIndex { $0.id == current.id }
     }
 
-    private var displayPosition: Double {
+    var displayPosition: Double {
         seeking ? seekTarget : controller.position
     }
 
-    private func toggleControls() {
+    func toggleControls() {
         guard panel == nil else { closePanel(); return }
         showControls.toggle()
         hideTask?.cancel()
         if showControls { scheduleHide() }
     }
 
-    private func scheduleHide() {
+    func scheduleHide() {
         hideTask?.cancel()
         guard panel == nil else { return }
         hideTask = Task { @MainActor in
@@ -1400,7 +1400,7 @@ struct PlayerView: View {
         }
     }
 
-    private func syncOrientation() {
+    func syncOrientation() {
         #if os(iOS)
         landscape = OrientationController.isLandscape
         #else
@@ -1412,13 +1412,13 @@ struct PlayerView: View {
     /// the presenting controller only supports portrait, rotates the scene
     /// back in the *same* transition — the underlying page never flashes in
     /// landscape ahead of the rotation.
-    private func closePlayer() {
+    func closePlayer() {
         hideTask?.cancel()
         boostPressTask?.cancel()
         onRequestClose()
     }
 
-    private func toggleOrientation() {
+    func toggleOrientation() {
         let next: UIInterfaceOrientationMask
         #if os(iOS)
         next = OrientationController.isLandscape ? .portrait : .landscapeRight
@@ -1437,7 +1437,7 @@ struct PlayerView: View {
         scheduleHide()
     }
 
-    private func open(_ kind: PlayerPanel) {
+    func open(_ kind: PlayerPanel) {
         hideTask?.cancel()
         showControls = true
         switch kind {
@@ -1452,12 +1452,12 @@ struct PlayerView: View {
         panel = kind
     }
 
-    private func closePanel() {
+    func closePanel() {
         panel = nil
         scheduleHide()
     }
 
-    private func apply(_ option: SubtitleOption) {
+    func apply(_ option: SubtitleOption) {
         switch option.kind {
         case .off:
             controller.disableSubtitle()
@@ -1471,7 +1471,7 @@ struct PlayerView: View {
         closePanel()
     }
 
-    private func applyRate(_ rate: Double) {
+    func applyRate(_ rate: Double) {
         controller.setRate(rate)
         savedRate = rate
         hud = PlayerHUD(icon: "gauge.with.dots.needle.67percent", value: 0, text: rateLabel(rate))
@@ -1479,11 +1479,11 @@ struct PlayerView: View {
         closePanel()
     }
 
-    private func rateLabel(_ value: Double) -> String {
+    func rateLabel(_ value: Double) -> String {
         value == 1 ? "1.0×" : String(format: "%g×", value)
     }
 
-    private func timeLabel(_ seconds: Double) -> String {
+    func timeLabel(_ seconds: Double) -> String {
         MediaFormat.clock(seconds)
     }
 
@@ -1491,7 +1491,7 @@ struct PlayerView: View {
 
     /// `.shortened` follows the user's 12/24-hour preference and locale
     /// instead of hard-coding a format.
-    private func refreshClock() {
+    func refreshClock() {
         clockText = Date().formatted(date: .omitted, time: .shortened)
     }
 
@@ -1499,7 +1499,7 @@ struct PlayerView: View {
     /// never on a timer. Apple's Energy Efficiency Guide: "Timers prevent the
     /// CPU from going to or staying in the idle state"; event notifications
     /// are the recommended replacement for polling.
-    private func refreshBattery() {
+    func refreshBattery() {
         #if os(iOS)
         let device = UIDevice.current
         batteryLevel = device.batteryLevel
@@ -1511,7 +1511,7 @@ struct PlayerView: View {
     /// boundary instead of waking every second for an unchanged string.
     /// Apple's guide: repeating timers should fire no more often than needed
     /// and be stopped when the view leaves — both hold here.
-    private func startClockTicker() {
+    func startClockTicker() {
         clockTask?.cancel()
         clockTask = Task { @MainActor in
             while !Task.isCancelled {
@@ -1531,19 +1531,19 @@ struct PlayerView: View {
 
     /// Jellyfin SeasonId identifies one season across all its episodes. Series
     /// and movies have no season, so they never reuse another title's choice.
-    private var seasonKey: String? {
+    var seasonKey: String? {
         guard current.isEpisode else { return nil }
         return current.seasonId
     }
 
-    private var storedPreference: SeasonTrackPreference? {
+    var storedPreference: SeasonTrackPreference? {
         guard let key = seasonKey else { return nil }
         return seasonPreferences[key]
     }
 
     /// Apply remembered subtitle/audio choices once, after the stream's tracks
     /// are available. Called from the `ready` observer.
-    private func applyStoredPreferenceIfNeeded() {
+    func applyStoredPreferenceIfNeeded() {
         guard let key = seasonKey, appliedSeasonKey != key,
               let pref = seasonPreferences[key]
         else { return }
@@ -1558,7 +1558,7 @@ struct PlayerView: View {
         }
     }
 
-    private func applySubtitleKey(_ key: String) {
+    func applySubtitleKey(_ key: String) {
         if key == "off" {
             controller.disableSubtitle()
             selectedSubtitleKey = "off"
@@ -1580,21 +1580,21 @@ struct PlayerView: View {
     }
 
     /// Stable across episodes: mpv track IDs are per-file, so use content.
-    private static func subtitleSignature(_ track: MPVMediaTrack) -> String {
+    static func subtitleSignature(_ track: MPVMediaTrack) -> String {
         "\(track.language ?? "")|\(track.title ?? "")"
     }
 
-    private static func audioSignature(_ track: MPVMediaTrack) -> String {
+    static func audioSignature(_ track: MPVMediaTrack) -> String {
         "\(track.language ?? "")|\(track.codec ?? "")|\(track.title ?? "")"
     }
 
-    private func rememberSubtitle(_ key: String) {
+    func rememberSubtitle(_ key: String) {
         guard let seasonKey else { return }
         seasonPreferences[seasonKey, default: SeasonTrackPreference()].subtitleKey = key
         SeasonTrackMemory.save(seasonPreferences)
     }
 
-    private func rememberAudio(_ key: String) {
+    func rememberAudio(_ key: String) {
         guard let seasonKey else { return }
         seasonPreferences[seasonKey, default: SeasonTrackPreference()].audioKey = key
         SeasonTrackMemory.save(seasonPreferences)
@@ -1602,14 +1602,14 @@ struct PlayerView: View {
 
     // MARK: - Subtitle naming
 
-    private var currentSubtitleKey: String {
+    var currentSubtitleKey: String {
         if let id = controller.selectedSubtitleID {
             return "e:" + String(describing: id)
         }
         return "off"
     }
 
-    private func makeSubtitleOptions() -> [SubtitleOption] {
+    func makeSubtitleOptions() -> [SubtitleOption] {
         var options: [SubtitleOption] = [
             SubtitleOption(id: "off", title: "关闭字幕", detail: nil, badge: nil, kind: .off, track: nil, stream: nil)
         ]
@@ -1650,7 +1650,7 @@ struct PlayerView: View {
         return options
     }
 
-    private func unique(_ name: String, in used: inout Set<String>) -> String {
+    func unique(_ name: String, in used: inout Set<String>) -> String {
         var candidate = name
         var index = 2
         while used.contains(candidate) {
@@ -1668,7 +1668,7 @@ struct PlayerView: View {
     /// `preferredInterfaceOrientationForPresentation`, so UIKit rotates to
     /// landscape *with the present animation*. No `requestGeometryUpdate`
     /// here — that would compete with the presentation animation and snap.
-    private func begin() async {
+    func begin() async {
         syncOrientation()
 
         #if os(iOS)
@@ -1698,7 +1698,7 @@ struct PlayerView: View {
     /// settled), or a short fallback timeout. Polling a @MainActor flag avoids
     /// the double-resume hazard of a continuation with two wake sources.
     @MainActor
-    private func waitForLandscapeReady() async {
+    func waitForLandscapeReady() async {
         guard !surfaceReady else { return }
         let deadline = Date().addingTimeInterval(1.2)
         while !readyFlag && !surfaceReady && Date() < deadline {
@@ -1714,7 +1714,7 @@ struct PlayerView: View {
     /// stale index and replayed S01E01. Omitting `seasonId` is the official way
     /// to ask for every episode (OpenAPI: "Optional. Filter by season id."), and
     /// the order is then the server's own numbering.
-    private func fetchSiblings() async -> [JFItem] {
+    func fetchSiblings() async -> [JFItem] {
         guard item.isEpisode, let seriesID = item.seriesId else { return [] }
         let all = (try? await client.episodes(seriesID: seriesID)) ?? []
 
@@ -1733,14 +1733,14 @@ struct PlayerView: View {
         return queue
     }
 
-    private func play(_ target: JFItem) {
+    func play(_ target: JFItem) {
         countdownTask?.cancel()
         countdown = nil
         seriesFinished = false
         Task { await load(target) }
     }
 
-    private func load(_ target: JFItem) async {
+    func load(_ target: JFItem) async {
         loading = true
         rateApplied = false
         techLine = ""
@@ -1780,7 +1780,7 @@ struct PlayerView: View {
 
     /// Warm the neighbours while this episode plays, so "next episode" and the
     /// auto-advance countdown start instantly instead of after two round trips.
-    private func prefetchNeighbours() {
+    func prefetchNeighbours() {
         guard let index = siblingIndex else { return }
         for offset in [1, -1] where siblings.indices.contains(index + offset) {
             PlaybackPreflight.shared.prefetch(siblings[index + offset], client: client)
@@ -1791,7 +1791,7 @@ struct PlayerView: View {
     /// overridden. The queue spans the whole series, so the countdown also runs
     /// for the last episode of a season and rolls into the next season. Only the
     /// true final episode says "本剧已完结" and never restarts anything.
-    private func scheduleNextEpisode() {
+    func scheduleNextEpisode() {
         hideTask?.cancel()
         showControls = true
         guard nextEpisode != nil else {
@@ -1848,7 +1848,7 @@ enum PlayerPanel: String, Identifiable, Equatable {
     }
 }
 
-private enum DragKind {
+enum DragKind {
     case brightness
     case volume
 }
