@@ -20,8 +20,8 @@ extension PlaybackController {
     /// tokens and removes them in its own deinit. This method is kept as the
     /// named wiring point; the observer's callbacks carry the exact same
     /// main-actor hops to the controller's interruption handlers.
-    func startAudioLifecycleObservers() {
-        audioObserver.setCallbacks(
+    func startAudioLifecycleObservers(_ observer: AudioLifecycleObserver) {
+        observer.setCallbacks(
             onBegan: { [weak self] in
                 Task { @MainActor in self?.handleAudioInterruptionBegan() }
             },
