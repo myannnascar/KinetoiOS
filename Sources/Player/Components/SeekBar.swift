@@ -6,6 +6,8 @@ struct SeekBar: View {
     let fraction: Double
     var onScrub: (Double) -> Void
     var onCommit: (Double) -> Void
+    var accessibilityValueText: String = ""
+    var onAdjustBy: ((Double) -> Void)? = nil
 
     @State private var dragging = false
     @State private var dragFraction: Double = 0
@@ -43,5 +45,14 @@ struct SeekBar: View {
             )
         }
         .frame(height: 26)
+        .accessibilityElement()
+        .accessibilityLabel("播放进度")
+        .accessibilityValue(accessibilityValueText)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: onAdjustBy?(10)
+            case .decrement: onAdjustBy?(-10)
+            }
+        }
     }
 }

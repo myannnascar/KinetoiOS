@@ -332,7 +332,9 @@ extension PlayerView {
                     controller.seek(to: value * controller.duration)
                     seeking = false
                     scheduleHide()
-                }
+                },
+                accessibilityValueText: "\(timeLabel(displayPosition)) / \(timeLabel(controller.duration))",
+                onAdjustBy: { controller.skip(by: $0); scheduleHide() }
             )
             .disabled(controller.duration <= 0)
 
