@@ -436,6 +436,11 @@ final class ImageStore: @unchecked Sendable {
     static let shared = ImageStore()
 
     private let cache = NSCache<NSURL, PlatformImage>()
+    /// Same-URL requests that are already downloading share one task, so a
+    /// backdrop shown in both a rail row and a hero decodes only once.
+    /// Guarded by `inflightLock` (NSCache itself is already thread-safe).
+    private var inflight: [URL: Task<PlatformImage?, Never>] = [:]
+    private let inflightLock = NSLock()
 
     private init() {
         cache.countLimit = 400
@@ -451,16 +456,34 @@ final class ImageStore: @unchecked Sendable {
 
     func load(_ url: URL) async -> PlatformImage? {
         let key = url as NSURL
+        // NSCache needs no lock of our own (Apple: safe from different threads).
         if let hit = cache.object(forKey: key) { return hit }
 
-        var request = URLRequest(url: url)
-        request.cachePolicy = .returnCacheDataElseLoad
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let image = PlatformImage(data: data)
-        else { return nil }
-
-        cache.setObject(image, forKey: key, cost: data.count)
-        return image
+        let inflightTask: Task<PlatformImage?, Never> = inflightLock.withLock {
+            if let running = inflight[url] { return running }
+            let fresh = Task<PlatformImage?, Never> {
+                // Must not call load(_:) again here — that would re-enter the
+                // lock. Fetch + decode + cache directly, then remove ourselves
+                // before the task completes so no waiter joins a finished task.
+                var request = URLRequest(url: url)
+                request.cachePolicy = .returnCacheDataElseLoad
+                let image: PlatformImage?
+                if let (data, _) = try? await URLSession.shared.data(for: request),
+                   let decoded = PlatformImage(data: data) {
+                    cache.setObject(decoded, forKey: url as NSURL, cost: data.count)
+                    image = decoded
+                } else {
+                    image = nil
+                }
+                _ = inflightLock.withLock { inflight.removeValue(forKey: url) }
+                return image
+            }
+            inflight[url] = fresh
+            return fresh
+        }
+        // A Task's result is shared: awaiting the same task from multiple
+        // callers all resume with the one decoded image.
+        return await inflightTask.value
     }
 }
 
