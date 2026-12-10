@@ -101,7 +101,7 @@ final class PlaybackController: ObservableObject {
         logLevel: .error
     ))
     /// Strongly holds the lifecycle observer; it owns and removes its own
-    /// notification tokens in its deinit.
+    /// notification tokens when the observer itself is released.
     private let audioObserver = AudioLifecycleObserver()
     /// Owns the 5 s server progress report; driven once per heartbeat beat.
     let sessionReporter = PlaybackSessionReporter()
@@ -110,13 +110,8 @@ final class PlaybackController: ObservableObject {
     /// One 500 ms heartbeat replaces the three independent 500 ms poll loops
     /// (status, interpolation stats, progress). See `startHeartbeat`.
     var heartbeatTask: Task<Void, Never>?
-    /// Counts 500 ms beats while a session is active; reset on play() so the
-    /// first server progress report is exactly 5 s after the source starts.
-    var progressTick = 0
     var subtitleTask: Task<Void, Never>?
     var eventTask: Task<Void, Never>?
-    var audioLifecycleTask: Task<Void, Never>?
-    var audioObserverTokens: [NSObjectProtocol] = []
     var currentItemID: String?
     var currentMediaSourceID: String?
     /// External subtitle auto-selection is attempted once per source, only after
@@ -186,14 +181,11 @@ final class PlaybackController: ObservableObject {
         startHeartbeat()
         startSubtitlePump()
         startEventPump()
-        // S2: the observer owns its own tokens and removes them in its deinit;
-        // this call only installs the callbacks that run the unchanged
-        // pause / save-position / seek-rebuild logic. Passing the observer in
-        // keeps the access level legal: the wiring method lives in another file.
+        // The observer owns and removes its own tokens; this call only
+        // installs the callbacks that run the unchanged pause / save-position
+        // / seek-rebuild logic. Passing the observer in keeps the access level
+        // legal: the wiring method lives in another file.
         startAudioLifecycleObservers(audioObserver)
-    }
-    deinit {
-        // S2: token removal now lives in AudioLifecycleObserver.deinit.
     }
     /// Monotonic token: a late seek completion must not restore interpolation
     /// while a newer seek is still in flight or after the player was stopped.

@@ -56,7 +56,6 @@ extension PlaybackController {
             session: session,
             interpolationEnabled: { [weak self] in self?.frameInterpolationEnabled ?? false }
         )
-        progressTick = 0
     }
 
     /// Load a Jellyfin external subtitle stream into mpv, then select it.

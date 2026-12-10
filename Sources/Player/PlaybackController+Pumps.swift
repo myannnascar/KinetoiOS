@@ -23,7 +23,7 @@ extension PlaybackController {
     ///  2. interpolation stats snapshot (short NSLock, no VideoToolbox/frame path).
     ///  3. progress position/duration + a 5 s report (every 10th beat).
     /// The report is fire-and-forget so the next beat is never delayed by the
-    /// network; `progressTick` resets in `play()` so the first report is 5 s
+    /// network; the `sessionReporter` 10-beat counter resets in `play()` so the first report is 5 s
     /// after that source starts, not after an arbitrary idle beat.
     func startHeartbeat() {
         heartbeatTask = Task { [weak self] in
