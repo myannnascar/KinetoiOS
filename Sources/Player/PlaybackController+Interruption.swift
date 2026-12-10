@@ -16,22 +16,19 @@ extension PlaybackController {
     /// the delayed main-queue observer runs (it would pause a fresh episode).
     /// End signals are idempotent and both are observed so whichever arrives
     /// first re-expands the UI.
+    /// S2: subscription moved to `AudioLifecycleObserver`, which self-holds its
+    /// tokens and removes them in its own deinit. This method is kept as the
+    /// named wiring point; the observer's callbacks carry the exact same
+    /// main-actor hops to the controller's interruption handlers.
     func startAudioLifecycleObservers() {
-        let center = NotificationCenter.default
-        #if os(iOS)
-        audioObserverTokens.append(center.addObserver(forName: UIApplication.willResignActiveNotification,
-                                   object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleAudioInterruptionBegan() }
-        })
-        audioObserverTokens.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification,
-                                   object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleAudioInterruptionEnded() }
-        })
-        #endif
-        audioObserverTokens.append(center.addObserver(forName: AVAudioSession.didBecomeActiveNotification,
-                           object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleAudioInterruptionEnded() }
-        })
+        audioObserver.setCallbacks(
+            onBegan: { [weak self] in
+                Task { @MainActor in self?.handleAudioInterruptionBegan() }
+            },
+            onEnded: { [weak self] in
+                Task { @MainActor in self?.handleAudioInterruptionEnded() }
+            }
+        )
     }
 
     func handleAudioInterruptionBegan() {

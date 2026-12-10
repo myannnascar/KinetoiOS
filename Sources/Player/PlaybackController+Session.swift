@@ -48,8 +48,14 @@ extension PlaybackController {
             guard let self else { return }
             try? await client.reportStart(session: session, ticks: Self.ticks(startSeconds))
         }
-        // Reset the progress beat so the first 5 s report is measured from this
-        // source's start, not from however many idle beats elapsed before play.
+        // Start the reporting period so the first 5 s report is measured from
+        // this source's start, not from however many idle beats elapsed before
+        // play. The reporter reads the interpolation switch at report time.
+        sessionReporter.start(
+            client: client,
+            session: session,
+            interpolationEnabled: { [weak self] in self?.frameInterpolationEnabled ?? false }
+        )
         progressTick = 0
     }
 
@@ -99,6 +105,7 @@ extension PlaybackController {
 
         let client = self.client
         let session = self.session
+        sessionReporter.stop()
         // Read mpv's live position instead of the 500ms-polled `position`
         // snapshot so the final resume point is accurate to the moment of exit.
         let finalTicks = Self.ticks(Self.seconds(player.position))

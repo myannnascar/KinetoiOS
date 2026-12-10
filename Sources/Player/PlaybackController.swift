@@ -100,6 +100,11 @@ final class PlaybackController: ObservableObject {
         initialBufferDuration: .milliseconds(400),
         logLevel: .error
     ))
+    /// Strongly holds the lifecycle observer; it owns and removes its own
+    /// notification tokens in its deinit.
+    private let audioObserver = AudioLifecycleObserver()
+    /// Owns the 5 s server progress report; driven once per heartbeat beat.
+    let sessionReporter = PlaybackSessionReporter()
     var client: JFClient?
     var session: JFSession?
     /// One 500 ms heartbeat replaces the three independent 500 ms poll loops
@@ -181,12 +186,13 @@ final class PlaybackController: ObservableObject {
         startHeartbeat()
         startSubtitlePump()
         startEventPump()
+        // S2: the observer owns its own tokens and removes them in its deinit;
+        // this call only installs the callbacks that run the unchanged
+        // pause / save-position / seek-rebuild logic.
         startAudioLifecycleObservers()
     }
     deinit {
-        for token in audioObserverTokens {
-            NotificationCenter.default.removeObserver(token)
-        }
+        // S2: token removal now lives in AudioLifecycleObserver.deinit.
     }
     /// Monotonic token: a late seek completion must not restore interpolation
     /// while a newer seek is still in flight or after the player was stopped.

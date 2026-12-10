@@ -86,7 +86,9 @@ extension PlaybackController {
                     : nil
 
                 // ---- 3. progress (former startPump) ----
-                if let client, let session {
+                // The reporter is started/stopped alongside client/session, so
+                // its tick is a no-op unless a session is active.
+                if client != nil, session != nil {
                     position = Self.seconds(player.position)
                     duration = Self.seconds(player.duration)
                     // Safety net for the end of a file: some containers stop at the
@@ -95,37 +97,9 @@ extension PlaybackController {
                     if !finished, !isSeeking, duration > 1, position >= duration - 0.75 {
                         finished = true
                     }
-                    progressTick += 1
-                    if progressTick % 10 == 0 {
-                        let reportTicks = Self.ticks(position)
-                        let reportPaused = player.isPaused
-                        let reportPosition = position
-                        let reportEnabled = frameInterpolationEnabled
-                        // Fire-and-forget: never let a slow server delay the
-                        // next heartbeat (which carries the ready edge). The
-                        // captured values are already unwrapped locals, so the
-                        // task needs no reference to self.
-                        Task {
-                            try? await client.reportProgress(
-                                session: session, ticks: reportTicks, paused: reportPaused
-                            )
-                            // Optional developer telemetry (off by default, silent).
-                            // Read the bridge stats directly: `interpolationStats` is
-                            // nil while the user switch is off, but acceptance needs
-                            // to observe enqueueEvents in exactly that state.
-                            let t = Telemetry.shared
-                            if t.enabled {
-                                let s = SampleBufferInterpolationBridge.shared.stats.snapshot()
-                                t.send(
-                                    enqueueEvents: s.enqueueEvents,
-                                    lateCompletionCount: s.lateCompletionCount,
-                                    timeouts: s.timeouts,
-                                    interpolationEnabled: reportEnabled,
-                                    positionSeconds: reportPosition
-                                )
-                            }
-                        }
-                    }
+                    // S2: one beat per 500 ms drives the reporter; it owns the
+                    // 10-beat (5 s) counter and the fire-and-forget report.
+                    sessionReporter.tick(position: position, paused: player.isPaused)
                 }
 
                 // Widening: no active session → 1 s instead of 500 ms. The beat
