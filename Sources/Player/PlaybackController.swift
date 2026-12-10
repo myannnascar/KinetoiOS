@@ -7,50 +7,54 @@ import UIKit
 
 /// Owns the MPV player, the server-authoritative progress pump (铁律 3),
 /// and every runtime control the player UI exposes.
+///
+/// Contract: published state is outwardly read-only; writes are confined to
+/// this type's own methods by convention only — the compiler no longer
+/// enforces it after the access-level widening. Review every cross-file write.
 @MainActor
 final class PlaybackController: ObservableObject {
-    @Published private(set) var position: Double = 0
-    @Published private(set) var duration: Double = 0
-    @Published private(set) var errorMessage: String?
-    @Published private(set) var statusText: String = "idle"
-    @Published private(set) var ready = false
-    @Published private(set) var isPaused = false
-    @Published private(set) var isMuted = false
-    @Published private(set) var volume: Double = 100
-    @Published private(set) var playbackRate: Double = 1
-    @Published private(set) var subtitleTracks: [MPVMediaTrack] = []
-    @Published private(set) var audioTracks: [MPVMediaTrack] = []
-    @Published private(set) var selectedSubtitleID: MPVMediaTrackIdentifier?
-    @Published private(set) var subtitleText: String = ""
-    @Published private(set) var externalSubtitles: [JFMediaStream] = []
+    @Published var position: Double = 0
+    @Published var duration: Double = 0
+    @Published var errorMessage: String?
+    @Published var statusText: String = "idle"
+    @Published var ready = false
+    @Published var isPaused = false
+    @Published var isMuted = false
+    @Published var volume: Double = 100
+    @Published var playbackRate: Double = 1
+    @Published var subtitleTracks: [MPVMediaTrack] = []
+    @Published var audioTracks: [MPVMediaTrack] = []
+    @Published var selectedSubtitleID: MPVMediaTrackIdentifier?
+    @Published var subtitleText: String = ""
+    @Published var externalSubtitles: [JFMediaStream] = []
     /// Set from MPVUI's own event stream when the file reaches its end, so the
     /// UI can queue the next episode instead of sitting on a spinner.
-    @Published private(set) var finished = false
+    @Published var finished = false
     /// True after a system audio interruption (screen lock, call): playback is
     /// paused and waits for the user to tap Play. The UI shows the cover and
     /// expanded controls instead of auto-resuming, which used to start audio
     /// before the video surface was rebuilt (seconds of sound-only playback).
-    @Published private(set) var awaitingManualResume = false
+    @Published var awaitingManualResume = false
     /// Incremented when the app returns to the foreground so PlayerView can
     /// force the chrome open again. `awaitingManualResume` is set while the
     /// app is backgrounded, where SwiftUI doesn't re-render; on unlock its
     /// value is unchanged, so a plain `onChange` never fires.
-    @Published private(set) var resumeUINudge: Int = 0
+    @Published var resumeUINudge: Int = 0
     /// "硬解 · VideoToolbox" / "软解", reported by mpv instead of guessed.
-    @Published private(set) var decoderLine: String?
+    @Published var decoderLine: String?
     /// First frame is on screen. The player covers the black canvas with the
     /// title's artwork until this flips, so opening a video looks like a
     /// cross-fade instead of a blank wait.
-    @Published private(set) var hasFrame = false
+    @Published var hasFrame = false
     /// Real-time 2× frame interpolation (VideoToolbox low-latency processor).
     /// Default off; only offered on devices/reporting capability.
-    @Published private(set) var frameInterpolationAvailable = false
-    @Published private(set) var frameInterpolationEnabled = false
+    @Published var frameInterpolationAvailable = false
+    @Published var frameInterpolationEnabled = false
     /// Snapshot of the one-second sliding windows, refreshed every 500 ms.
     /// Nil means the user switch is off; the UI says "未启用" instead of
     /// showing zero counters that could be mistaken for measurement.
-    @Published private(set) var interpolationStats: FrameInterpolationStats.Snapshot?
-    private static let frameInterpolationDefaultsKey = "player.frameInterpolation"
+    @Published var interpolationStats: FrameInterpolationStats.Snapshot?
+    static let frameInterpolationDefaultsKey = "player.frameInterpolation"
 
     /// MPVUI renders no Chinese glyphs itself (official: "MPVUI ships no fonts").
     /// Intercept plain-text subtitles and draw them with SwiftUI's system font,
@@ -64,7 +68,7 @@ final class PlaybackController: ObservableObject {
     /// mpv/libass scans a *directory* for fonts. XcodeGen may place resources
     /// either at the bundle root or inside `Resources/`, so normalize both into
     /// one Application Support directory before the player is created.
-    private static let subtitleFontsDir: String = {
+    static let subtitleFontsDir: String = {
         let fm = FileManager.default
         let dir = (fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fm.temporaryDirectory).appendingPathComponent("Fonts", isDirectory: true)
@@ -96,23 +100,23 @@ final class PlaybackController: ObservableObject {
         initialBufferDuration: .milliseconds(400),
         logLevel: .error
     ))
-    private var client: JFClient?
-    private var session: JFSession?
+    var client: JFClient?
+    var session: JFSession?
     /// One 500 ms heartbeat replaces the three independent 500 ms poll loops
     /// (status, interpolation stats, progress). See `startHeartbeat`.
-    private var heartbeatTask: Task<Void, Never>?
+    var heartbeatTask: Task<Void, Never>?
     /// Counts 500 ms beats while a session is active; reset on play() so the
     /// first server progress report is exactly 5 s after the source starts.
-    private var progressTick = 0
-    private var subtitleTask: Task<Void, Never>?
-    private var eventTask: Task<Void, Never>?
-    private var audioLifecycleTask: Task<Void, Never>?
-    private var audioObserverTokens: [NSObjectProtocol] = []
-    private var currentItemID: String?
-    private var currentMediaSourceID: String?
+    var progressTick = 0
+    var subtitleTask: Task<Void, Never>?
+    var eventTask: Task<Void, Never>?
+    var audioLifecycleTask: Task<Void, Never>?
+    var audioObserverTokens: [NSObjectProtocol] = []
+    var currentItemID: String?
+    var currentMediaSourceID: String?
     /// External subtitle auto-selection is attempted once per source, only after
     /// mpv reports playback ready (file loaded). See `autoSelectExternalSubtitleIfNeeded`.
-    private var autoSubtitleAttempted = false
+    var autoSubtitleAttempted = false
 
     // MARK: - Audio interruption (iOS 27 lifecycle notifications)
     // Locking the screen deactivates the app's audio session. mpv then logs
@@ -120,11 +124,11 @@ final class PlaybackController: ObservableObject {
     // playback stayed paused after unlocking. iOS 27 model: audio session
     // deactivation/resumption instead of begin/end interruption; adopt these
     // per Apple "Handling audio interruptions".
-    private var audioInterrupted = false
+    var audioInterrupted = false
     /// mpv position captured when the interruption began. Resume seeks to just
     /// before it so A/V clocks are rebuilt from one PTS instead of a bare
     /// play() on mpv's flushed desynchronised renderer.
-    private var interruptionPosition: Double = 0
+    var interruptionPosition: Double = 0
 
     func fail(_ message: String) {
         errorMessage = message
@@ -142,7 +146,7 @@ final class PlaybackController: ObservableObject {
     /// Content-Length; mpv/lavf reconnects via Range and continues (FFmpeg
     /// trac ticket #9429). Jellyfin `/Videos/{id}/stream?Static=true` is such
     /// a fixed-length HTTP stream.
-    private static func isRecoverableStreamLog(_ text: String) -> Bool {
+    static func isRecoverableStreamLog(_ text: String) -> Bool {
         text.contains("Stream ends prematurely")
     }
 
@@ -207,7 +211,7 @@ final class PlaybackController: ObservableObject {
     /// the delayed main-queue observer runs (it would pause a fresh episode).
     /// End signals are idempotent and both are observed so whichever arrives
     /// first re-expands the UI.
-    private func startAudioLifecycleObservers() {
+    func startAudioLifecycleObservers() {
         let center = NotificationCenter.default
         #if os(iOS)
         audioObserverTokens.append(center.addObserver(forName: UIApplication.willResignActiveNotification,
@@ -231,7 +235,7 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    private func handleAudioInterruptionBegan() {
+    func handleAudioInterruptionBegan() {
         // Only a real playback session can be interrupted. De-duplicate the
         // UIKit + audio-session signals so the captured position is stable.
         guard session != nil, !audioInterrupted else { return }
@@ -245,7 +249,7 @@ final class PlaybackController: ObservableObject {
         errorMessage = nil
     }
 
-    private func handleAudioInterruptionEnded() {
+    func handleAudioInterruptionEnded() {
         guard audioInterrupted else { return }
         audioInterrupted = false
         errorMessage = nil
@@ -381,7 +385,7 @@ final class PlaybackController: ObservableObject {
         player.loadExternalSubtitle(subtitleURL, selecting: .primary)
     }
 
-    private func autoSelectExternalSubtitleIfNeeded() {
+    func autoSelectExternalSubtitleIfNeeded() {
         guard player.subtitleTracks.isEmpty, let first = externalSubtitles.first else { return }
         loadExternalSubtitle(first)
     }
@@ -421,10 +425,10 @@ final class PlaybackController: ObservableObject {
 
     /// Monotonic token: a late seek completion must not restore interpolation
     /// while a newer seek is still in flight or after the player was stopped.
-    private var seekToken: UInt64 = 0
+    var seekToken: UInt64 = 0
     /// True while `seekAndWait` is in flight. The end-of-file safety net must
     /// not mistake a seek near the tail for a real end and auto-advance.
-    private var isSeeking = false
+    var isSeeking = false
 
     /// Absolute seek (progress slider). Server progress pump uses the new position.
     ///
@@ -558,7 +562,7 @@ final class PlaybackController: ObservableObject {
     /// The report is fire-and-forget so the next beat is never delayed by the
     /// network; `progressTick` resets in `play()` so the first report is 5 s
     /// after that source starts, not after an arbitrary idle beat.
-    private func startHeartbeat() {
+    func startHeartbeat() {
         heartbeatTask = Task { [weak self] in
             while let self, !Task.isCancelled {
                 // ---- 1. status / tracks (former startStatusPump) ----
@@ -669,7 +673,7 @@ final class PlaybackController: ObservableObject {
     }
 
     /// End of file, straight from mpv's event stream (official `makeEventStream`).
-    private func startEventPump() {
+    func startEventPump() {
         eventTask = Task { [weak self] in
             guard let self else { return }
             for await event in player.makeEventStream() {
@@ -689,7 +693,7 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    private func assign<T: Equatable>(
+    func assign<T: Equatable>(
         _ keyPath: ReferenceWritableKeyPath<PlaybackController, T>,
         _ value: T
     ) {
@@ -700,7 +704,7 @@ final class PlaybackController: ObservableObject {
 
     /// mpv reports the active decoder; software decoding is a real state, not a
     /// missing value, so it is shown as well.
-    private static func decoderLine(_ player: MPVPlayer) -> String? {
+    static func decoderLine(_ player: MPVPlayer) -> String? {
         switch player.playbackDiagnostics.decoder.session {
         case .hardware(let name): return "硬解 · \(prettyDecoder(name))"
         case .software: return "软解"
@@ -712,7 +716,7 @@ final class PlaybackController: ObservableObject {
         return nil
     }
 
-    private static func prettyDecoder(_ raw: String) -> String {
+    static func prettyDecoder(_ raw: String) -> String {
         switch raw.lowercased() {
         case "videotoolbox": return "VideoToolbox"
         case "videotoolbox-copy": return "VideoToolbox (copy)"
@@ -722,7 +726,7 @@ final class PlaybackController: ObservableObject {
     }
 
     /// Draw text subtitles in SwiftUI so CJK glyphs come from the system font.
-    private func startSubtitlePump() {
+    func startSubtitlePump() {
         let stream = player.makeTextSubtitleStream()
         subtitleTask = Task { [weak self] in
             for await snapshot in stream {
@@ -732,7 +736,7 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    private static func stateLabel(_ state: MPVPlaybackState) -> String {
+    static func stateLabel(_ state: MPVPlaybackState) -> String {
         switch state {
         case .idle: return "idle"
         case .loading: return "loading"
@@ -747,12 +751,12 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    private static func seconds(_ value: Duration) -> Double {
+    static func seconds(_ value: Duration) -> Double {
         Double(value.components.seconds)
             + Double(value.components.attoseconds) / 1_000_000_000_000_000_000
     }
 
-    private static func ticks(_ seconds: Double) -> Int64 {
+    static func ticks(_ seconds: Double) -> Int64 {
         Int64(max(0, seconds) * 1e7)
     }
 }

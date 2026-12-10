@@ -52,6 +52,7 @@ struct SeekBar: View {
             switch direction {
             case .increment: onAdjustBy?(10)
             case .decrement: onAdjustBy?(-10)
+            @unknown default: break
             }
         }
     }
