@@ -424,7 +424,7 @@ struct HomeScreenView: View {
             Divider()
             // Which build is installed. A screenshot of this row is proof of
             // what was actually tested.
-            Text("版本 \(BuildInfo.version)（\(BuildInfo.stamp)）")
+            Text("版本 \(BuildInfo.version)（\(BuildInfo.buildStamp)）")
             Divider()
             Button("退出登录", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                 onSignOut()
@@ -562,7 +562,8 @@ struct DotPager: View {
 
 /// Build identity, shown in the account menu.
 enum BuildInfo {
-    static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-    /// Bumped by hand for every delivered build.
-    static let stamp = "2026-12-06.9"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    /// Hand-edited for every delivery — it identifies which build this is and
+    /// cannot be derived from the version number, so keep it manual.
+    static let buildStamp = "2026-12-06.9"
 }

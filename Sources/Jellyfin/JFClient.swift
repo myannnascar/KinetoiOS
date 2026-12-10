@@ -9,7 +9,10 @@ struct JFClient: Sendable {
     let deviceID: String
 
     static let clientName = "KinetoiOS"
-    static let clientVersion = "0.1.0"
+    /// Single source of truth: the app's Info.plist `CFBundleShortVersionString`.
+    /// `object(forInfoDictionaryKey:)` is preferred (Apple docs) because it
+    /// returns a localized value when one exists; fall back for safety only.
+    static let clientVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
 
     private static func normalize(_ base: String) -> String {
         let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
