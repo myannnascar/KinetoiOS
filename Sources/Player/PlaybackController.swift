@@ -189,7 +189,7 @@ final class PlaybackController: ObservableObject {
         // S2: the observer owns its own tokens and removes them in its deinit;
         // this call only installs the callbacks that run the unchanged
         // pause / save-position / seek-rebuild logic. Passing the observer in
-        // keeps `private let` legal: the wiring method lives in another file.
+        // keeps the access level legal: the wiring method lives in another file.
         startAudioLifecycleObservers(audioObserver)
     }
     deinit {
