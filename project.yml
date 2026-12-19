@@ -32,15 +32,21 @@ targets:
       - package: MPVUI
         product: MPVUI
 
-  # Pure-function unit tests (Swift Testing). TEST_HOST / BUNDLE_LOADER are
-  # filled in automatically by XcodeGen because the target depends on the app.
+  # Pure-logic unit tests (Swift Testing). The app target cannot build for the
+  # iOS Simulator: the device-only VideoToolbox frame-interpolation APIs are
+  # absent from the simulator SDK. This bundle is therefore NOT hosted by the
+  # app — it compiles the selected Foundation-only production sources directly
+  # and runs through the xctest runner on a simulator.
   KinetoiOSTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: Tests/KinetoiOSTests
+      - path: Sources/Jellyfin/JFModels.swift
+      - path: Sources/Player/Components/SubtitleNaming.swift
     dependencies:
-      - target: KinetoiOS
+      - package: MPVUI
+        product: MPVUI
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.kineto.ios.tests
@@ -51,6 +57,9 @@ schemes:
     build:
       targets:
         KinetoiOS: all
+  KinetoiOSTests:
+    build:
+      targets:
         KinetoiOSTests: [test]
     test:
       targets:

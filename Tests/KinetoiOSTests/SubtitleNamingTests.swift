@@ -1,7 +1,8 @@
 import Foundation
 import Testing
 
-@testable import KinetoiOS
+// This bundle compiles Sources/Player/Components/SubtitleNaming.swift directly
+// (no app host), so SubtitleNaming is visible without importing a module.
 
 /// Normalises subtitle track titles reported by mpv / Jellyfin.
 @Suite("SubtitleNaming")

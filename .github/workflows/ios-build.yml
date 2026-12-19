@@ -29,9 +29,9 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
-      # Swift Testing unit tests (pure functions only). The unit-test bundle is
-      # hosted by the app (TEST_HOST), so it needs an iPhone simulator; pick the
-      # first available one on the runner instead of hardcoding a device name.
+      # Swift Testing logic tests (pure Foundation sources only, not hosted by
+      # the app — see project.yml). Pick the first available iPhone simulator on
+      # the runner instead of hardcoding a device name.
       - name: Run unit tests
         run: |
           set -euo pipefail
@@ -50,7 +50,7 @@ jobs:
           echo "Using simulator $UDID"
           xcodebuild test \
             -project KinetoiOS.xcodeproj \
-            -scheme KinetoiOS \
+            -scheme KinetoiOSTests \
             -destination "platform=iOS Simulator,id=$UDID" \
             -only-testing:KinetoiOSTests \
             2>&1 | tee build-test.log
