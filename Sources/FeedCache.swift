@@ -1,14 +1,5 @@
 import Foundation
 
-/// Last successful home feed, cached on disk so the app opens with content
-/// already on screen and refreshes in the background.
-struct FeedSnapshot: Codable {
-    var heroes: [HeroItem]
-    var resume: [JFItem]
-    var upNext: [JFItem]
-    var sections: [HomeSection]
-}
-
 enum FeedCache {
     private static var fileURL: URL? {
         FileManager.default

@@ -147,19 +147,6 @@ final class FrameInterpolationManager: @unchecked Sendable {
         return true
     }
 
-    /// Exact integer-tick midpoint. Avoids the -0.833 ms quantization error of
-    /// converting to Double seconds and back through CMTime(seconds:...).
-    static func midpoint(of a: CMTime, and b: CMTime) -> CMTime {
-        guard a.timescale > 0, b.timescale > 0 else { return a }
-        if a.timescale == b.timescale {
-            return CMTime(value: a.value + b.value, timescale: a.timescale * 2)
-        }
-        let timescale = max(a.timescale, b.timescale) * 2
-        let av = CMTimeConvertScale(a, timescale: timescale, method: .default).value
-        let bv = CMTimeConvertScale(b, timescale: timescale, method: .default).value
-        return CMTime(value: av + bv, timescale: timescale)
-    }
-
     /// Explicitly unchecked box for non-Sendable CoreMedia objects crossing a
     /// detached task boundary. Each object is used by exactly one task.
     private final class Box<T>: @unchecked Sendable {
@@ -266,7 +253,7 @@ final class FrameInterpolationManager: @unchecked Sendable {
                     processor,
                     destinationFormat,
                     destinationBuffer,
-                    Self.midpoint(of: previous.pts, and: source.pts),
+                    FrameInterpolationTiming.midpoint(of: previous.pts, and: source.pts),
                     token,
                     width,
                     height

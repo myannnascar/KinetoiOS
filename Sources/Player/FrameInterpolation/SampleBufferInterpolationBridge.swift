@@ -681,7 +681,7 @@ import UIKit
                let middle = makeInterpolatedSample(
                    from: reference.sample,
                    pixelBuffer: payload.buffer,
-                   pts: FrameInterpolationManager.midpoint(
+                   pts: FrameInterpolationTiming.midpoint(
                        of: reference.pts, and: source.pts
                    )
                )
