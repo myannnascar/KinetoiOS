@@ -35,7 +35,7 @@ targets:
   # Pure-logic unit tests (Swift Testing). The app target cannot build for the
   # iOS Simulator: the device-only VideoToolbox frame-interpolation APIs are
   # absent from the simulator SDK. This bundle is therefore NOT hosted by the
-  # app — it compiles the selected Foundation-only production sources directly
+  # app — it compiles the selected app-independent production sources directly
   # and runs through the xctest runner on a simulator.
   KinetoiOSTests:
     type: bundle.unit-test
@@ -43,7 +43,10 @@ targets:
     sources:
       - path: Tests/KinetoiOSTests
       - path: Sources/Jellyfin/JFModels.swift
+      - path: Sources/Design/MediaFormat.swift
+      - path: Sources/FeedModels.swift
       - path: Sources/Player/Components/SubtitleNaming.swift
+      - path: Sources/Player/FrameInterpolation/FrameInterpolationTiming.swift
     dependencies:
       - package: MPVUI
         product: MPVUI

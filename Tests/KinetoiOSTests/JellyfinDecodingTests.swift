@@ -1,8 +1,8 @@
 import Foundation
 import Testing
 
-// This bundle compiles Sources/Jellyfin/JFModels.swift directly (no app host),
-// so the DTOs are visible without importing a module.
+// This bundle compiles Sources/Jellyfin/JFModels.swift and Sources/FeedModels.swift
+// directly (no app host), so the DTOs are visible without importing a module.
 
 /// DTO decoding must stay 1:1 with Jellyfin's PascalCase JSON.
 @Suite("Jellyfin DTO decoding")
@@ -25,6 +25,16 @@ struct JellyfinDecodingTests {
       "ParentIndexNumber": 1,
       "Genres": ["剧情", "科幻"],
       "UserData": { "PlaybackPositionTicks": 2700000000, "Played": false }
+    }
+    """
+
+    private static let movieJSON = """
+    {
+      "Id": "movie-1",
+      "Name": "Dune",
+      "Type": "Movie",
+      "RunTimeTicks": 9000000000,
+      "ProductionYear": 2021
     }
     """
 
@@ -80,5 +90,53 @@ struct JellyfinDecodingTests {
         #expect(throws: DecodingError.self) {
             try JSONDecoder().decode(JFItem.self, from: Data(#"{"id":"x","name":"y","type":"Movie"}"#.utf8))
         }
+    }
+
+    @Test("FeedSnapshot survives a decode → encode → decode round trip")
+    func feedSnapshotRoundTrip() throws {
+        let snapshotJSON = """
+        {
+          "heroes": [
+            {
+              "item": \(Self.movieJSON),
+              "resume": \(Self.episodeJSON)
+            }
+          ],
+          "resume": [\(Self.episodeJSON)],
+          "upNext": [],
+          "sections": [
+            {
+              "id": "sec-1",
+              "title": "武侠",
+              "subtitle": "共 1 部",
+              "totalCount": 1,
+              "items": [\(Self.movieJSON)]
+            }
+          ]
+        }
+        """
+
+        let snapshot = try decode(FeedSnapshot.self, snapshotJSON)
+        #expect(snapshot.heroes.count == 1)
+        #expect(snapshot.heroes.first?.item.id == "movie-1")
+        #expect(snapshot.heroes.first?.resume?.id == "ep-1")
+        #expect(snapshot.resume.map(\.id) == ["ep-1"])
+        #expect(snapshot.upNext.isEmpty)
+        #expect(snapshot.sections.map(\.id) == ["sec-1"])
+        #expect(snapshot.sections.first?.items.map(\.name) == ["Dune"])
+
+        let encoded = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(FeedSnapshot.self, from: encoded)
+        #expect(decoded.heroes.map(\.item.id) == ["movie-1"])
+        #expect(decoded.heroes.first?.resume?.id == "ep-1")
+        #expect(decoded.resume.map(\.id) == ["ep-1"])
+        #expect(decoded.sections.map(\.id) == ["sec-1"])
+        #expect(decoded.sections.first?.items.map(\.id) == ["movie-1"])
+
+        // Semantic equality with the source document (independent of key order).
+        let lhs = try JSONSerialization.jsonObject(with: encoded) as? NSObject
+        let rhs = try JSONSerialization.jsonObject(with: Data(snapshotJSON.utf8))
+        #expect(lhs != nil)
+        #expect(lhs?.isEqual(rhs) == true)
     }
 }
