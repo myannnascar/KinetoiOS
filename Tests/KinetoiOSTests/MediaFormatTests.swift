@@ -95,11 +95,11 @@ struct MediaFormatTests {
 
     @Test("timeBadge joins position and total clocks and hides until playback starts")
     func timeBadgeFormats() throws {
-        let fresh = try decode(#"{"Id":"m1","Name":"X","Type":"Movie","RunTimeTicks":147_000_000_000,"UserData":{"PlaybackPositionTicks":0}}"#)
+        let fresh = try decode(#"{"Id":"m1","Name":"X","Type":"Movie","RunTimeTicks":147000000000,"UserData":{"PlaybackPositionTicks":0}}"#)
         #expect(MediaFormat.timeBadge(fresh) == nil)
 
         // 1239 s = 20:39, 1469 s = 24:29
-        let inProgress = try decode(#"{"Id":"m2","Name":"X","Type":"Movie","RunTimeTicks":14_690_000_000,"UserData":{"PlaybackPositionTicks":12_390_000_000}}"#)
+        let inProgress = try decode(#"{"Id":"m2","Name":"X","Type":"Movie","RunTimeTicks":14690000000,"UserData":{"PlaybackPositionTicks":12390000000}}"#)
         #expect(MediaFormat.timeBadge(inProgress) == "20:39 / 24:29")
     }
 
@@ -109,7 +109,7 @@ struct MediaFormatTests {
     func metaLineOrder() throws {
         let series = try decode("""
         {"Id":"s1","Name":"Show","Type":"Series","ProductionYear":2024,"CommunityRating":8.5,
-         "Genres":["剧情","科幻"],"EpisodeCount":12,"RunTimeTicks":54_000_000_000}
+         "Genres":["剧情","科幻"],"EpisodeCount":12,"RunTimeTicks":54000000000}
         """)
         #expect(MediaFormat.metaLine(series, includeType: true) == "剧集 · 2024 · ★ 8.5 · 剧情 · 12 集 · 1 小时 30 分")
 
@@ -126,7 +126,7 @@ struct MediaFormatTests {
         """)
         #expect(MediaFormat.heroPills(full) == ["★ 8.5", "2024", "TV-14", "剧情"])
 
-        let runtimeOnly = try decode(#"{"Id":"m1","Name":"Film","Type":"Movie","RunTimeTicks":54_000_000_000}"#)
+        let runtimeOnly = try decode(#"{"Id":"m1","Name":"Film","Type":"Movie","RunTimeTicks":54000000000}"#)
         #expect(MediaFormat.heroPills(runtimeOnly) == ["1 小时 30 分"])
 
         let empty = try decode(#"{"Id":"m2","Name":"Film","Type":"Movie"}"#)
