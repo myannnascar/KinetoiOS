@@ -15,13 +15,18 @@ xcuserdata/
 AGENTS.md
 APPLE_DESIGN_STANDARD.md
 PROJECT_STATE.md
+PROJECT_STATUS.md
+REFS.md
+ENV_PROPOSALS.md
 **/SPEC.md
 M2-1-SIDEBLOAD-GUIDE.md
+# 本地分析与计划文档（铁律：仓库只放纯代码）
+docs/
 .codebuddy/
 .workbuddy/
 .vscode/
 tmp/
-tmp-*/
+tmp-*
 ipa-out/
 *.ipa
 *-ipa.zip
