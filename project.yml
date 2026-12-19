@@ -31,3 +31,27 @@ targets:
     dependencies:
       - package: MPVUI
         product: MPVUI
+
+  # Pure-function unit tests (Swift Testing). TEST_HOST / BUNDLE_LOADER are
+  # filled in automatically by XcodeGen because the target depends on the app.
+  KinetoiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/KinetoiOSTests
+    dependencies:
+      - target: KinetoiOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.kineto.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  KinetoiOS:
+    build:
+      targets:
+        KinetoiOS: all
+        KinetoiOSTests: [test]
+    test:
+      targets:
+        - KinetoiOSTests
