@@ -16,6 +16,9 @@ enum FrameInterpolationTiming {
         let timescale = max(a.timescale, b.timescale) * 2
         let av = CMTimeConvertScale(a, timescale: timescale, method: .default).value
         let bv = CMTimeConvertScale(b, timescale: timescale, method: .default).value
-        return CMTime(value: av + bv, timescale: timescale)
+        // Both values are already expressed in units of 1/timescale (the
+        // timescale is already doubled), so the midpoint is (av + bv) / 2.
+        // Returning av + bv directly would put the frame at a + b instead.
+        return CMTime(value: (av + bv) / 2, timescale: timescale)
     }
 }
