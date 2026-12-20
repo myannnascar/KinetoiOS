@@ -70,7 +70,7 @@ struct OffsetPaginationTests {
         let pageSize = 300
         var items: [Row] = []
         var nextStart = 0
-        var total: Int? = 650
+        let total: Int? = 650
         var reachedEnd = false
         var requests: [Int] = []
 
