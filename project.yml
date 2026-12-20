@@ -45,6 +45,7 @@ targets:
       - path: Sources/Jellyfin/JFModels.swift
       - path: Sources/Design/MediaFormat.swift
       - path: Sources/FeedModels.swift
+      - path: Sources/Pagination.swift
       - path: Sources/Player/Components/SubtitleNaming.swift
       - path: Sources/Player/FrameInterpolation/FrameInterpolationTiming.swift
     dependencies:

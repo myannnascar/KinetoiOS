@@ -212,8 +212,14 @@ struct CollectionView: View {
     @State private var loading = true
     @State private var message: String?
     @State private var detail: JFItem?
+    @State private var total: Int?
+    @State private var nextStart = 0
+    @State private var reachedEnd = false
+    @State private var loadingMore = false
+    @State private var loadMoreFailed = false
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
+    private let pageSize = 300
 
     var body: some View {
         GeometryReader { geo in
@@ -243,11 +249,29 @@ struct CollectionView: View {
                                     subtitle: MediaFormat.metaLine(item),
                                     showsEpisodeBadge: false
                                 )
+                                .onAppear {
+                                    if item.id == items.last?.id {
+                                        Task { await loadMore() }
+                                    }
+                                }
                             }
                         }
                         .padding(.horizontal, K.pagePadding)
                         .padding(.vertical, 12)
                         .frame(width: w, alignment: .leading)
+
+                        if loadingMore {
+                            ProgressView()
+                                .tint(K.textMuted)
+                                .frame(width: w)
+                                .padding(.bottom, 12)
+                        } else if loadMoreFailed {
+                            Button("加载失败，点按重试") { Task { await loadMore() } }
+                                .font(.footnote)
+                                .foregroundStyle(K.textMuted)
+                                .frame(width: w)
+                                .padding(.bottom, 12)
+                        }
                     }
                     .frame(width: w)
                 }
@@ -274,12 +298,48 @@ struct CollectionView: View {
             let response = try await client.items(
                 parentID: view.id,
                 start: 0,
-                limit: 300,
+                limit: pageSize,
                 includeTypes: LibraryMapping.includeTypes(for: view.collectionType)
             )
             items = response.items
+            nextStart = OffsetPagination.nextStart(start: 0, received: response.items.count)
+            total = response.totalRecordCount
+            loadMoreFailed = false
+            reachedEnd = OffsetPagination.reachedEnd(
+                received: response.items.count,
+                pageSize: pageSize,
+                nextStart: nextStart,
+                total: total
+            )
         } catch {
             message = "\(error)"
+        }
+    }
+
+    private func loadMore() async {
+        guard !loading, !loadingMore, !reachedEnd else { return }
+        let start = nextStart
+        loadingMore = true
+        loadMoreFailed = false
+        defer { loadingMore = false }
+        do {
+            let response = try await client.items(
+                parentID: view.id,
+                start: start,
+                limit: pageSize,
+                includeTypes: LibraryMapping.includeTypes(for: view.collectionType)
+            )
+            OffsetPagination.appendUnique(response.items, to: &items)
+            nextStart = OffsetPagination.nextStart(start: start, received: response.items.count)
+            if let count = response.totalRecordCount { total = count }
+            reachedEnd = OffsetPagination.reachedEnd(
+                received: response.items.count,
+                pageSize: pageSize,
+                nextStart: nextStart,
+                total: total
+            )
+        } catch {
+            loadMoreFailed = true
         }
     }
 }
@@ -315,30 +375,41 @@ struct SearchView: View {
                     }
                     .padding(.horizontal, 32)
                 } else {
-                    List(results) { item in
-                        Button {
-                            onSelect(item)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Artwork(url: thumbnail(item))
-                                    .frame(width: 40, height: 58)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.shortTitle)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(K.text)
-                                        .lineLimit(1)
-                                    Text(MediaFormat.metaLine(item))
-                                        .font(.caption)
-                                        .foregroundStyle(K.textMuted)
-                                        .lineLimit(1)
+                    List {
+                        ForEach(results) { item in
+                            Button {
+                                onSelect(item)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Artwork(url: thumbnail(item))
+                                        .frame(width: 40, height: 58)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.shortTitle)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(K.text)
+                                            .lineLimit(1)
+                                        Text(MediaFormat.metaLine(item))
+                                            .font(.caption)
+                                            .foregroundStyle(K.textMuted)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 0)
                                 }
-                                Spacer(minLength: 0)
+                                .contentShape(Rectangle())
                             }
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .listRowBackground(Color.clear)
                         }
-                        .buttonStyle(.plain)
-                        .listRowBackground(Color.clear)
+                        if results.count >= 40 {
+                            Text("仅显示前 40 条结果 · 继续输入以缩小范围")
+                                .font(.footnote)
+                                .foregroundStyle(K.textMuted)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 12)
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                        }
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
