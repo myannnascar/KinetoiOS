@@ -56,15 +56,9 @@ struct DetailView: View {
                 client: client
             )
         }
-        #if os(iOS)
         .background(
             PlayerPresenter(item: $playing, client: client) { playing = nil }
         )
-        #else
-        .fullScreenCover(item: $playing) { episode in
-            PlayerView(item: episode, client: client)
-        }
-        #endif
         .task { await load() }
         #if os(iOS)
         .enableEdgeBackGesture()

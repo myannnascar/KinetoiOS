@@ -187,11 +187,7 @@ extension PlayerView {
 
     func toggleOrientation() {
         let next: UIInterfaceOrientationMask
-        #if os(iOS)
         next = OrientationController.isLandscape ? .portrait : .landscapeRight
-        #else
-        next = .landscapeRight
-        #endif
         // Notify the live player controller; its supportedInterfaceOrientations
         // drives UIKit, which animates the rotation by default.
         OrientationController.setPlayerOrientation(next)

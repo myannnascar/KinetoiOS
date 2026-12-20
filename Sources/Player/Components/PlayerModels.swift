@@ -48,7 +48,6 @@ struct PlayerHUD: Equatable {
 /// System screen brightness. `UIScreen.main` is deprecated, so the active
 /// window scene's screen is used instead.
 enum Brightness {
-    #if os(iOS)
     static var value: CGFloat {
         get { screen?.brightness ?? 0.5 }
         set { screen?.brightness = min(1, max(0, newValue)) }
@@ -60,9 +59,6 @@ enum Brightness {
             .first { $0.activationState == .foregroundActive }?
             .screen
     }
-    #else
-    static var value: CGFloat = 1
-    #endif
 }
 
 // MARK: - Subtitle model

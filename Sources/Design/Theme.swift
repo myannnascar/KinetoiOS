@@ -9,19 +9,11 @@ import UIKit
 /// hero image edge-to-edge without ever letting layout escape the viewport.
 enum Screen {
     static var topInset: CGFloat {
-        #if os(iOS)
         window?.safeAreaInsets.top ?? 0
-        #else
-        0
-        #endif
     }
 
     static var bottomInset: CGFloat {
-        #if os(iOS)
         window?.safeAreaInsets.bottom ?? 0
-        #else
-        0
-        #endif
     }
 
     /// All four edges. In landscape the Dynamic Island and the rounded corners
@@ -30,7 +22,6 @@ enum Screen {
     /// the safe area is essential to make sure system UI and hardware features
     /// like the Dynamic Island don't obstruct content and controls").
     static var insets: EdgeInsets {
-        #if os(iOS)
         guard let window else { return EdgeInsets() }
         // Rotation is the only thing that changes these; recompute then, not on
         // every read (the player alone reads them ten times per body pass).
@@ -40,9 +31,6 @@ enum Screen {
             cachedInsets = EdgeInsets(top: safe.top, leading: safe.left, bottom: safe.bottom, trailing: safe.right)
         }
         return cachedInsets
-        #else
-        return EdgeInsets()
-        #endif
     }
 
     #if os(iOS)
@@ -134,7 +122,6 @@ enum K {
         highLight: (hex: UInt32, alpha: CGFloat)? = nil,
         highDark: (hex: UInt32, alpha: CGFloat)? = nil
     ) -> Color {
-        #if os(iOS)
         Color(uiColor: UIColor { traits in
             let isDark = traits.userInterfaceStyle == .dark
             let high = traits.accessibilityContrast == .high
@@ -146,10 +133,6 @@ enum K {
             }
             return UIColor(rgb: chosen.hex, alpha: chosen.alpha)
         })
-        #else
-        // Desktop previews are dark-only.
-        Color(hex: String(format: "%06X", dark.hex)).opacity(Double(dark.alpha))
-        #endif
     }
 
     /// 8 / 12 / 16 / 24 — every corner in the app comes from this scale.
@@ -409,19 +392,11 @@ struct ProgressLine: View {
     }
 }
 
-#if os(iOS)
 typealias PlatformImage = UIImage
-#else
-typealias PlatformImage = NSImage
-#endif
 
 private extension Image {
     init(platform image: PlatformImage) {
-        #if os(iOS)
         self.init(uiImage: image)
-        #else
-        self.init(nsImage: image)
-        #endif
     }
 }
 

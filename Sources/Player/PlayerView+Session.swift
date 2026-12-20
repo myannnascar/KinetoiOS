@@ -45,11 +45,7 @@ extension PlayerView {
     }
 
     func syncOrientation() {
-        #if os(iOS)
         landscape = OrientationController.isLandscape
-        #else
-        landscape = true
-        #endif
     }
 
     func open(_ kind: PlayerPanel) {
