@@ -86,12 +86,12 @@ struct DetailView: View {
         model.loading = true
         defer { model.loading = false }
 
-        // Three independent requests in one wave: detail, season list and the
-        // resume list. Previously they were awaited one after another, and the
-        // episode list was a fourth.
+        // Independent requests in one wave: detail, season list, resume list
+        // and this series' next-up episode.
         async let detailResult = client.itemDetail(id: item.id)
         async let seasonsResult = client.seasons(seriesID: item.id)
         async let resumeResult = client.resume(limit: 30)
+        async let nextUpResult = client.nextEpisode(seriesID: item.id)
 
         let full = (try? await detailResult) ?? item
         model.item = full
@@ -100,18 +100,23 @@ struct DetailView: View {
         model.seasons = seasons
 
         let resumable = (try? await resumeResult)?.items ?? []
-        if model.resume == nil {
-            model.resume = resumable.first { $0.seriesId == full.id || $0.id == full.id }
-        }
+        // Keep the caller's in-progress hint only when it belongs to this
+        // series; otherwise resolve it from the server's resume list.
+        let hint = model.resume.flatMap { DetailFocus.resumeEpisode(in: [$0], seriesID: full.id) }
+        let resume = hint ?? DetailFocus.resumeEpisode(in: resumable, seriesID: full.id)
+        model.resume = resume
 
-        // Open the season that holds the resume point; otherwise the first one.
-        let season = seasons.first { $0.id == model.resume?.seasonId }
-            ?? seasons.first { $0.indexNumber == 1 }
-            ?? seasons.first
-        model.selectedSeasonID = season?.id
+        let nextUp = (try? await nextUpResult).flatMap { $0.isEpisode ? $0 : nil }
+        model.upNext = nextUp
 
-        if let season {
-            model.episodes = (try? await client.episodes(seriesID: full.id, seasonID: season.id)) ?? []
+        // Open the season that holds the episode the person is on: the
+        // in-progress episode first, else the series' next-up episode (which
+        // covers "finished the last episode watched"); otherwise season one.
+        let focus = DetailFocus.focusEpisode(resume: resume, upNext: nextUp)
+        model.selectedSeasonID = DetailFocus.seasonID(in: seasons, for: focus)
+
+        if let seasonID = model.selectedSeasonID {
+            model.episodes = (try? await client.episodes(seriesID: full.id, seasonID: seasonID)) ?? []
             // The episode list carries per-episode progress, so the resume point
             // is available even when the resume list did not mention this series.
             if model.resume == nil {

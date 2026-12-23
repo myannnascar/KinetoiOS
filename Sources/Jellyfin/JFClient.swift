@@ -134,6 +134,16 @@ struct JFClient: Sendable {
         try await get("/Shows/NextUp?limit=\(limit)&fields=\(Self.cardFields)")
     }
 
+    /// One series' current episode: the in-progress episode when there is one,
+    /// otherwise the next episode after the last watched one. `seriesId` limits
+    /// the official route to this series; `enableResumable` (default true) is
+    /// passed explicitly so an in-progress episode is returned too.
+    func nextEpisode(seriesID: String) async throws -> JFItem? {
+        let path = "/Shows/NextUp?seriesId=\(seriesID)&limit=1&enableResumable=true&fields=\(Self.episodeFields)"
+        let response: JFItemsResponse = try await get(path)
+        return response.items.first
+    }
+
     /// Server-authored season list for a series. Every label shown in the UI
     /// comes from these DTOs; the app never synthesizes a season number.
     /// Official route: GET /Shows/{seriesId}/Seasons (TvShowsController.cs).

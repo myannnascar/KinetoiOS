@@ -8,15 +8,21 @@ struct DetailModel {
     var selectedSeasonID: String?
     var episodes: [JFItem] = []
     var resume: JFItem?
+    /// The series' next-up episode when there is no in-progress episode (e.g.
+    /// the episode just watched was finished). It anchors both the default
+    /// season and the primary action.
+    var upNext: JFItem?
     var loading = true
     var error: String?
 
     var isSeries: Bool { item.isSeries }
 
-    /// What the primary action plays: the server's resume point, else the first
-    /// episode of the selected season, else the title itself.
+    /// What the primary action plays: the server's resume point, else the
+    /// next-up episode, else the first episode of the selected season, else
+    /// the title itself.
     var playTarget: JFItem? {
         if let resume { return resume }
+        if let upNext { return upNext }
         if let first = episodes.first { return first }
         return item.isMovie || item.isEpisode ? item : nil
     }
@@ -165,7 +171,7 @@ struct DetailScreenView: View {
                 if let target = model.playTarget {
                     PrimaryAction(
                         title: primaryTitle,
-                        disabled: model.loading && model.episodes.isEmpty && model.resume == nil
+                        disabled: model.loading && model.episodes.isEmpty && model.resume == nil && model.upNext == nil
                     ) {
                         onPlay(target)
                     }
@@ -205,6 +211,14 @@ struct DetailScreenView: View {
         if let resume = model.resume {
             if let code = MediaFormat.episodeCode(resume) { return "继续 \(code)" }
             return "继续播放"
+        }
+        if let next = model.upNext {
+            if let code = MediaFormat.episodeCode(next) {
+                // NextUp can hand back an in-progress episode too.
+                let resumable = (next.userData?.playbackPositionTicks ?? 0) > 0
+                return resumable ? "继续 \(code)" : "播放 \(code)"
+            }
+            return "播放下一集"
         }
         if model.isSeries { return "播放第一集" }
         return "播放"
