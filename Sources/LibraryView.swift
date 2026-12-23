@@ -91,9 +91,9 @@ struct LibraryView: View {
 
             let serverViews = try await viewsResult
 
-            // The featured row is independent of the section fetches, so both
-            // start as soon as the view list arrives.
-            async let featuredResult = Self.featuredTitles(client: client, views: serverViews)
+            // The hero candidates come from every library, so both start as
+            // soon as the view list arrives.
+            async let featuredResult = Self.featuredCandidates(client: client, views: serverViews)
 
             // Every library is fetched concurrently: one slow view can no longer
             // serially delay the whole home screen.
@@ -139,20 +139,17 @@ struct LibraryView: View {
                 resumeBySeries[seriesID] = episode
             }
 
-            var candidates = featured
-            if candidates.isEmpty {
-                candidates = loaded.flatMap { $0.items }.filter { $0.isSeries || $0.isMovie }
+            var perLibrary = featured
+            if perLibrary.allSatisfy(\.isEmpty) {
+                // Featured failed or returned nothing everywhere: fall back to
+                // what the library sections already loaded.
+                perLibrary = loaded.map(\.items)
             }
-            let ordered = candidates.filter { $0.isSeries || $0.isMovie }.sorted { lhs, rhs in
-                (resumeBySeries[lhs.id] != nil ? 0 : 1) < (resumeBySeries[rhs.id] != nil ? 0 : 1)
-            }
-
-            var heroes: [HeroItem] = []
-            var seen = Set<String>()
-            for item in ordered where seen.insert(item.id).inserted {
-                heroes.append(HeroItem(item: item, resume: resumeBySeries[item.id]))
-                if heroes.count >= 5 { break }
-            }
+            let heroes = HeroSelection.select(
+                perLibrary: perLibrary,
+                resumeBySeries: resumeBySeries,
+                limit: 5
+            ).map { HeroItem(item: $0, resume: resumeBySeries[$0.id]) }
 
             model.heroes = heroes
             model.resume = resume
@@ -168,12 +165,28 @@ struct LibraryView: View {
     }
 
 
-    /// Newest top-level titles of the first server library. Only series/movies
-    /// come back: a hero backdrop belongs to the title, not to one episode.
-    private static func featuredTitles(client: JFClient, views: [JFLibraryView]) async -> [JFItem] {
-        guard let first = views.first else { return [] }
-        let types = LibraryMapping.includeTypes(for: first.collectionType) ?? "Movie,Series"
-        return (try? await client.featured(parentID: first.id, includeTypes: types, limit: 6)) ?? []
+    /// Newest top-level film/TV titles from every library that can supply a
+    /// hero. Each library is fetched concurrently and keeps its server order;
+    /// a failed library yields no candidates instead of hiding the others.
+    private static func featuredCandidates(client: JFClient, views: [JFLibraryView]) async -> [[JFItem]] {
+        let targets = views.compactMap { view -> (id: String, types: String)? in
+            guard let types = LibraryMapping.heroIncludeTypes(for: view.collectionType) else { return nil }
+            return (view.id, types)
+        }
+        guard !targets.isEmpty else { return [] }
+        return await withTaskGroup(of: (Int, [JFItem]).self) { group in
+            for (index, target) in targets.enumerated() {
+                group.addTask {
+                    let items = (try? await client.featured(parentID: target.id, includeTypes: target.types, limit: 6)) ?? []
+                    return (index, items)
+                }
+            }
+            var groups = Array(repeating: [JFItem](), count: targets.count)
+            for await (index, items) in group {
+                groups[index] = items
+            }
+            return groups
+        }
     }
 }
 
@@ -198,6 +211,19 @@ enum LibraryMapping {
         case "music": return "MusicAlbum"
         case "photos": return "Photo"
         default: return nil
+        }
+    }
+
+    /// Item types a library can contribute to the home hero. The hero paints a
+    /// title's own artwork and opens or plays a film/TV item, so non-video
+    /// libraries (music, photos, live TV) are skipped; mixed or unknown
+    /// libraries are asked for film/TV titles only.
+    static func heroIncludeTypes(for type: String?) -> String? {
+        switch type {
+        case "movies": return "Movie"
+        case "tvshows": return "Series"
+        case "music", "photos", "livetv": return nil
+        default: return "Movie,Series"
         }
     }
 }
