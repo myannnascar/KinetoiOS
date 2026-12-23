@@ -139,4 +139,22 @@ struct JellyfinDecodingTests {
         #expect(lhs != nil)
         #expect(lhs?.isEqual(rhs) == true)
     }
+
+    @Test("JFPerson decodes Id, Name, Role and PrimaryImageTag, with missing keys optional")
+    func jfPersonDecoding() throws {
+        let full = try decode(
+            JFPerson.self,
+            #"{"Id":"person-1","Name":"Actor","Role":"Lead","Type":"Actor","PrimaryImageTag":"ptag"}"#
+        )
+        #expect(full.id == "person-1")
+        #expect(full.name == "Actor")
+        #expect(full.role == "Lead")
+        #expect(full.primaryImageTag == "ptag")
+
+        let bare = try decode(JFPerson.self, #"{"Name":"No Image"}"#)
+        #expect(bare.id == nil)
+        #expect(bare.name == "No Image")
+        #expect(bare.role == nil)
+        #expect(bare.primaryImageTag == nil)
+    }
 }

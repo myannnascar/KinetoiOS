@@ -35,6 +35,8 @@ struct DetailModel {
 struct DetailScreenView: View {
     let model: DetailModel
     let imageURL: (JFItem, ArtworkKind, Int) -> URL?
+    /// Portraits for the cast section (52pt circles request 160px, 3x).
+    var personImageURL: (JFPerson, Int) -> URL? = { _, _ in nil }
     var onBack: () -> Void = {}
     var onPlay: (JFItem) -> Void = { _ in }
     /// Tapping an episode row opens that episode's own page (overview, still,
@@ -362,14 +364,7 @@ struct DetailScreenView: View {
                 ) {
                     ForEach(Array(cast.prefix(12).enumerated()), id: \.offset) { _, person in
                         VStack(spacing: 6) {
-                            Circle()
-                                .fill(Color.white.opacity(0.08))
-                                .frame(width: 52, height: 52)
-                                .overlay {
-                                    Text(String((person.name ?? "?").prefix(1)))
-                                        .font(.headline)
-                                        .foregroundStyle(K.textMuted)
-                                }
+                            PersonAvatar(name: person.name, url: personImageURL(person, 160))
                             Text(person.name ?? "")
                                 .font(.caption2)
                                 .foregroundStyle(K.textMuted)
@@ -436,5 +431,46 @@ struct DetailScreenView: View {
         if episode.artworkTag != nil { return imageURL(episode, .primary, 320) }
         if model.item.artworkTag != nil { return imageURL(model.item, .primary, 320) }
         return nil
+    }
+}
+
+/// Cast portrait: the server image when it loads, the person's initial while
+/// loading, when the server has no portrait, or when loading fails. Uses the
+/// shared `ImageStore`, so repeated people decode once.
+struct PersonAvatar: View {
+    let name: String?
+    let url: URL?
+    var size: CGFloat = 52
+
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        ZStack {
+            Color.white.opacity(0.08)
+            if let image {
+                Image(platform: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: size, height: size)
+            } else {
+                Text(String((name ?? "?").prefix(1)))
+                    .font(.headline)
+                    .foregroundStyle(K.textMuted)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay {
+            Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+        }
+        .onAppear {
+            if image == nil { image = ImageStore.shared.cached(url) }
+        }
+        .task(id: url) {
+            if image == nil { image = ImageStore.shared.cached(url) }
+            guard image == nil, let url else { return }
+            image = await ImageStore.shared.load(url)
+        }
+        .accessibilityHidden(true)
     }
 }

@@ -38,6 +38,7 @@ struct DetailView: View {
         DetailScreenView(
             model: model,
             imageURL: { client.artworkURL(for: $0, kind: $1, width: $2) },
+            personImageURL: { client.personImageURL(for: $0, width: $1) },
             onBack: { dismiss() },
             onPlay: { episode in playNow(episode) },
             onSelectEpisode: { episode in episodeRoute = EpisodeRoute(item: episode) },

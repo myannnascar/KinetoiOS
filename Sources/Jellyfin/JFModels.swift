@@ -172,11 +172,17 @@ struct JFItem: Codable, Sendable {
 }
 
 struct JFPerson: Codable, Sendable {
+    /// Person item id (`BaseItemPerson.Id`), used for the portrait endpoint.
+    let id: String?
     let name: String?
+    /// Character or job (kept for future use; not shown yet).
+    let role: String?
     let primaryImageTag: String?
 
     enum CodingKeys: String, CodingKey {
+        case id = "Id"
         case name = "Name"
+        case role = "Role"
         case primaryImageTag = "PrimaryImageTag"
     }
 }
