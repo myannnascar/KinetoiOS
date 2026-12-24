@@ -448,7 +448,7 @@ struct PersonAvatar: View {
         ZStack {
             Color.white.opacity(0.08)
             if let image {
-                Image(platform: image)
+                Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .frame(width: size, height: size)
